@@ -1,0 +1,15 @@
+langgraph
+langchain
+langsmith
+fastapi
+uvicorn
+pydantic
+httpx
+python-dotenv
+sqlalchemy
+streamlit
+prometheus-client
+PyGithub
+docker
+pytest
+ruff

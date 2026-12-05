@@ -1,0 +1,13 @@
+*                         @you
+/agent_system/graph/      @you
+/agent_system/api/        @you
+/agent_system/adapters/   @m2
+/agent_system/integrations/ @m2
+/agent_system/agents/monitoring.py   @m3
+/agent_system/agents/log_analysis.py @m3
+/agent_system/agents/root_cause.py   @m3
+/agent_system/agents/recovery.py     @m4
+/agent_system/agents/verification.py @m4
+/demo_app/   @m5
+/dashboard/  @m5
+/eval/       @m5

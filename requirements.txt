@@ -6,7 +6,8 @@ uvicorn
 pydantic
 httpx
 python-dotenv
-sqlalchemy
+pymongo
+langgraph-checkpoint-mongodb
 streamlit
 prometheus-client
 PyGithub

@@ -1,5 +1,6 @@
 from abc import ABC, abstractmethod
 
+
 class PlatformAdapter(ABC):
     @abstractmethod
     def get_deployments(self, service_id: str) -> list[dict]: ...

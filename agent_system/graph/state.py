@@ -1,4 +1,5 @@
-from typing import TypedDict, Literal, Optional
+from typing import Literal, TypedDict
+
 
 class IncidentState(TypedDict, total=False):
     incident_id: str
@@ -11,7 +12,7 @@ class IncidentState(TypedDict, total=False):
     root_cause: str          # Root Cause Agent
     evidence: list[str]
     proposed_action: Literal["rollback", "restart", "none"]
-    approved: Optional[bool] # human-in-the-loop
+    approved: bool | None # human-in-the-loop
     action_result: str
-    verified: Optional[bool] # Verification Agent
+    verified: bool | None # Verification Agent
     retries: int

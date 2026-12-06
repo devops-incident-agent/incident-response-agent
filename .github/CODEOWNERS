@@ -1,13 +1,36 @@
-*                         @you
-/agent_system/graph/      @you
-/agent_system/api/        @you
-/agent_system/adapters/   @m2
-/agent_system/integrations/ @m2
-/agent_system/agents/monitoring.py   @m3
-/agent_system/agents/log_analysis.py @m3
-/agent_system/agents/root_cause.py   @m3
-/agent_system/agents/recovery.py     @m4
-/agent_system/agents/verification.py @m4
-/demo_app/   @m5
-/dashboard/  @m5
-/eval/       @m5
+# Default: leader reviews anything not listed below
+*                                     @asadullahjvd
+
+# #1 Monitoring - Asadullah
+/agent_system/agents/monitoring.py    @asadullahjvd
+/demo_app/                            @asadullahjvd
+
+# #2 Log Analysis - Ahmad
+/agent_system/agents/log_analysis.py  @mianahmed-cs
+/agent_system/integrations/           @mianahmed-cs
+
+# #2 + #4 Render adapter - Ahmad and Ali Hamza
+/agent_system/adapters/               @mianahmed-cs @alihamza313-dev
+
+# #3 Root Cause + workflow - Waleed Imran
+/agent_system/agents/root_cause.py    @WaleedImran2007
+/agent_system/graph/                  @WaleedImran2007
+/agent_system/api/                    @WaleedImran2007
+/agent_system/db/                     @WaleedImran2007
+
+# #4 Recovery - Ali Hamza
+/agent_system/agents/recovery.py      @alihamza313-dev
+
+# #5 Verification - Ahsan Imran
+/agent_system/agents/verification.py  @ahsanimranchaudhary
+/dashboard/                           @ahsanimranchaudhary
+
+# Evaluation - leader runs experiments
+/eval/                                @asadullahjvd
+
+# Shared contracts - leader must approve (keep these LAST)
+/agent_system/graph/state.py          @asadullahjvd
+/agent_system/adapters/base.py        @asadullahjvd
+/agent_system/db/mongo.py             @asadullahjvd
+/requirements.txt                     @asadullahjvd
+/.github/                             @asadullahjvd

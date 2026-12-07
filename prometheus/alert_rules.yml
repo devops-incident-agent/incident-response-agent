@@ -1,0 +1,27 @@
+groups:
+  - name: demo_app
+    rules:
+      - alert: HighErrorRate
+        expr: |
+          sum(rate(http_requests_total{job="demo_app",status=~"5.."}[1m]))
+          / sum(rate(http_requests_total{job="demo_app"}[1m])) > 0.05
+        for: 1m
+        labels:
+          severity: high
+        annotations:
+          summary: "Demo shop error rate above 5%"
+
+      - alert: HighLatency
+        expr: |
+          histogram_quantile(
+            0.95,
+            sum by (le) (
+              rate(http_request_duration_seconds_bucket{job="demo_app"}[1m])
+            )
+          ) > 1.5
+        for: 1m
+        labels:
+          severity: medium
+        annotations:
+          summary: "Demo shop p95 latency above 1.5 seconds"
+          

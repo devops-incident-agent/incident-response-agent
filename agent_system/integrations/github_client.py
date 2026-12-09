@@ -8,6 +8,7 @@ from types import TracebackType
 from typing import Any, Self
 
 import httpx
+from dotenv import load_dotenv
 
 
 class GitHubClientError(RuntimeError):
@@ -26,6 +27,7 @@ class GitHubClient:
         timeout: float = 10.0,
         client: httpx.Client | None = None,
     ) -> None:
+        load_dotenv()
         configured_repository = os.getenv("GITHUB_REPOSITORY", "")
         configured_owner, configured_repo = _split_repository(configured_repository)
         self.owner = owner or configured_owner or os.getenv("GITHUB_OWNER", "")

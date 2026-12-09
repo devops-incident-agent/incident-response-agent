@@ -1,3 +1,4 @@
+from agent_system.agents import log_analysis as log_analysis_module
 from agent_system.agents.log_analysis import log_analysis
 
 
@@ -49,3 +50,16 @@ def test_log_analysis_preserves_mock_data_without_external_clients():
 
     assert result["logs"] == ["All requests completed successfully"]
     assert "No explicit error markers" in result["error_summary"]
+
+
+def test_log_analysis_loads_dotenv_before_reading_configuration(monkeypatch):
+    calls = []
+
+    def fake_load_dotenv():
+        calls.append(True)
+
+    monkeypatch.setattr(log_analysis_module, "load_dotenv", fake_load_dotenv)
+
+    log_analysis({"logs": ["All requests completed successfully"], "commits": []})
+
+    assert calls == [True]

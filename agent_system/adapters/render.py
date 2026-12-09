@@ -9,6 +9,7 @@ from types import TracebackType
 from typing import Any, Self
 
 import httpx
+from dotenv import load_dotenv
 
 from agent_system.adapters.base import PlatformAdapter
 
@@ -33,6 +34,7 @@ class RenderAdapter(PlatformAdapter):
         timeout: float = 10.0,
         client: httpx.Client | None = None,
     ) -> None:
+        load_dotenv()
         self.api_key = api_key if api_key is not None else os.getenv("RENDER_API_KEY", "")
         self.service_id = service_id or os.getenv("RENDER_SERVICE_ID", "")
         self.owner_id = owner_id or os.getenv("RENDER_OWNER_ID", "")

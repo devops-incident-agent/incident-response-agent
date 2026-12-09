@@ -8,6 +8,8 @@ import re
 from collections.abc import Iterable, Mapping
 from typing import Any
 
+from dotenv import load_dotenv
+
 from agent_system.adapters.render import RenderAdapter
 from agent_system.graph.state import IncidentState
 from agent_system.integrations.github_client import GitHubClient
@@ -25,6 +27,7 @@ def log_analysis(
     render_adapter: RenderAdapter | None = None,
 ) -> IncidentState:
     """Collect incident evidence and return the fields to merge into state."""
+    load_dotenv()
     existing_logs = list(state.get("logs", []))
     existing_commits = list(state.get("commits", []))
     deployment = state.get("deployment") or {}

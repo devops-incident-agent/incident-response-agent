@@ -98,10 +98,10 @@ The current Monitoring Agent runs one check per invocation. Continuous agent exe
 incident-response-agent/
 ├── .github/                          # CI, PR template, and code ownership
 ├── agent_system/
-│   ├── adapters/                    # Platform adapter contract and Render scaffold
+│   ├── adapters/                    # Platform adapter contract and Render integration
 │   ├── agents/
 │   │   ├── monitoring.py            # Implemented error-rate decision
-│   │   ├── log_analysis.py          # Planned agent
+│   │   ├── log_analysis.py          # Implemented evidence collector
 │   │   ├── root_cause.py            # Planned agent
 │   │   ├── recovery.py              # Planned agent
 │   │   └── verification.py          # Planned agent
@@ -110,7 +110,7 @@ incident-response-agent/
 │   ├── graph/
 │   │   └── state.py                 # Shared IncidentState contract
 │   └── integrations/
-│       ├── github_client.py         # GitHub integration scaffold
+│       ├── github_client.py         # GitHub commits and changed files
 │       └── prometheus_client.py     # Prometheus error-rate query
 ├── demo_app/
 │   ├── main.py                      # Demo shop, fault modes, and metrics
@@ -345,6 +345,14 @@ Confirm that [Prometheus Targets](http://localhost:9090/targets) shows the Rende
 | `OPENAI_API_KEY`, `LANGSMITH_TRACING`, `LANGSMITH_API_KEY`, `LANGSMITH_PROJECT` | Planned model integration, tracing, and evaluation |
 
 The current Prometheus client reads `PROMETHEUS_URL` from the process environment. To override it, set the variable in the terminal that runs the agent.
+
+The GitHub and Render clients load `.env` automatically. Log analysis can be run after Monitoring creates an incident:
+
+```python
+from agent_system.agents.log_analysis import log_analysis
+
+evidence = log_analysis({"incident_id": "incident-123"})
+```
 
 ## Testing and troubleshooting
 

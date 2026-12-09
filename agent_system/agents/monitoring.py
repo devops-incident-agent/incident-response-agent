@@ -1,4 +1,4 @@
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from uuid import uuid4
 
 from agent_system.graph.state import IncidentState
@@ -20,6 +20,6 @@ def monitor(state: IncidentState) -> IncidentState:
         "incident_id": str(uuid4()),
         "severity": "high",
         "metrics": {"error_rate": error_rate},
-        "detected_at": datetime.now(timezone.utc).isoformat(),
+        "detected_at": datetime.now(UTC).isoformat(),
         "status": "open",
     }

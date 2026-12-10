@@ -1,5 +1,14 @@
+import pytest
+
 from agent_system.agents import log_analysis as log_analysis_module
 from agent_system.agents.log_analysis import log_analysis
+
+
+@pytest.fixture(autouse=True)
+def isolate_provider_configuration(monkeypatch):
+    monkeypatch.setenv("PYTHON_DOTENV_DISABLED", "1")
+    for name in ("GITHUB_REPOSITORY", "GITHUB_OWNER", "GITHUB_REPO", "RENDER_SERVICE_ID"):
+        monkeypatch.delenv(name, raising=False)
 
 
 class FakeGitHubClient:

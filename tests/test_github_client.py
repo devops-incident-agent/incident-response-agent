@@ -49,7 +49,11 @@ def test_get_commits_includes_changed_files():
     assert commits[0]["changed_files"][0]["filename"] == "demo_app/main.py"
 
 
-def test_missing_repository_configuration_is_explicit():
+def test_missing_repository_configuration_is_explicit(monkeypatch):
+    monkeypatch.setenv("PYTHON_DOTENV_DISABLED", "1")
+    for name in ("GITHUB_REPOSITORY", "GITHUB_OWNER", "GITHUB_REPO"):
+        monkeypatch.delenv(name, raising=False)
+
     client = GitHubClient(owner="", repo="", client=httpx.Client())
 
     with pytest.raises(GitHubClientError, match="repository is not configured"):

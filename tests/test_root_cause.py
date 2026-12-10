@@ -1,0 +1,150 @@
+
+import json
+
+from agent_system.agents.root_cause import root_cause
+
+# ============================================================
+# 1. INCIDENT DATA
+# ============================================================
+
+incident = {
+    "incident_id": "INC-001",
+    "severity": "critical",
+    "status": "open",
+
+    "metrics": {
+        "cpu_usage": 45.2,
+        "memory_usage": 62.5,
+        "error_rate": 35.8,
+        "response_time_ms": 8500,
+    },
+
+    "logs": [
+        "2026-12-10 10:00:01 INFO Application started successfully.",
+        "2026-12-10 10:01:12 ERROR Database connection failed: missing DB_URL environment variable.",
+        "2026-12-10 10:01:15 ERROR sqlalchemy.exc.OperationalError: could not connect to database.",
+        "2026-12-10 10:01:20 ERROR HTTP 500 Internal Server Error on /api/users.",
+        "2026-12-10 10:02:05 ERROR Database connection timeout after 30 seconds.",
+        "2026-12-10 10:02:30 ERROR HTTP 500 Internal Server Error on /api/orders.",
+    ],
+
+    "error_summary": (
+        "Application is experiencing database connection failures "
+        "and HTTP 500 errors. Database connections fail because "
+        "the DB_URL environment variable is missing."
+    ),
+
+    "commits": [
+        {
+            "sha": "a1b2c3d4e5f6789012345678901234567890abcd",
+            "message": "Update database configuration environment variable",
+            "author": "Ahmed",
+            "changed_files": [
+                {
+                    "filename": "app/database.py",
+                    "status": "modified",
+                    "patch": (
+                        "-DATABASE_URL = os.getenv('DATABASE_URL')\n"
+                        "+DATABASE_URL = os.getenv('DB_URL')"
+                    ),
+                }
+            ],
+        },
+        {
+            "sha": "f1e2d3c4b5a697887766554433221100aabbccdd",
+            "message": "Update frontend dashboard styling",
+            "author": "Developer",
+            "changed_files": [
+                {
+                    "filename": "frontend/dashboard.css",
+                    "status": "modified",
+                    "patch": "Updated dashboard styles.",
+                }
+            ],
+        },
+    ],
+
+    "deployment": {
+        "id": "dep-123",
+        "status": "success",
+        "commit": "a1b2c3d4e5f6789012345678901234567890abcd",
+        "environment": "production",
+        "timestamp": "2026-12-10T10:00:00Z",
+    },
+}
+
+
+# ============================================================
+# 2. TEST ROOT CAUSE AGENT
+# ============================================================
+
+def test_root_cause():
+
+    print("\n" + "=" * 60)
+    print("ROOT CAUSE AGENT - INTEGRATION TEST")
+    print("=" * 60)
+
+    print(f"\nIncident ID: {incident['incident_id']}")
+    print(f"Severity: {incident['severity']}")
+
+    # Execute Root Cause Agent
+    print("\nRunning Root Cause Agent...")
+
+    result = root_cause(incident)
+
+    # ========================================================
+    # 3. DISPLAY RESULT
+    # ========================================================
+
+    print("\n" + "=" * 60)
+    print("ROOT CAUSE DIAGNOSIS")
+    print("=" * 60)
+
+    print(json.dumps(result, indent=4))
+
+    # ========================================================
+    # 4. VALIDATE RESULT
+    # ========================================================
+
+    required_fields = [
+        "root_cause",
+        "evidence",
+        "failure_type",
+        "suspect_commit",
+        "confidence",
+    ]
+
+    for field in required_fields:
+        assert field in result, f"Missing field: {field}"
+
+    assert isinstance(result["root_cause"], str)
+    assert len(result["root_cause"]) > 0
+
+    assert isinstance(result["evidence"], list)
+    assert len(result["evidence"]) > 0
+
+    assert result["failure_type"] in [
+        "bad_deployment",
+        "code_bug",
+        "resource_exhaustion",
+        "dependency_failure",
+        "configuration",
+        "unknown",
+    ]
+
+    assert isinstance(result["confidence"], (int, float))
+    assert 0.0 <= result["confidence"] <= 1.0
+
+    assert isinstance(result["suspect_commit"], str)
+
+    # ========================================================
+    # 5. DISPLAY TEST STATUS
+    # ========================================================
+
+    print("\n" + "=" * 60)
+    print("ALL BASIC VALIDATION CHECKS PASSED!")
+    print("=" * 60)
+
+
+if __name__ == "__main__":
+    test_root_cause()

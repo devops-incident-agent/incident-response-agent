@@ -39,6 +39,7 @@ class GitHubClient:
             "Accept": "application/vnd.github+json",
             "X-GitHub-Api-Version": "2022-11-28",
         }
+        
         resolved_token = token if token is not None else os.getenv("GITHUB_TOKEN", "")
         if resolved_token:
             headers["Authorization"] = f"Bearer {resolved_token}"

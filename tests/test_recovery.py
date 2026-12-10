@@ -1,8 +1,10 @@
 import pytest
 
+from agent_system.adapters.render import RenderAdapter
 from agent_system.agents.recovery import (
     VALID_ACTIONS,
     explain_recovery_decision,
+    propose_recovery,
     select_recovery_action,
 )
 
@@ -126,3 +128,53 @@ def test_select_recovery_action_accepts_confidence_boundary():
         )
         == "rollback"
     )
+
+
+def test_propose_recovery_rollback_and_restart_do_not_set_approval_or_call_render(monkeypatch):
+    def fail_if_called(*args, **kwargs):
+        raise AssertionError("RenderAdapter must not be called during recommendation")
+
+    monkeypatch.setattr(RenderAdapter, "__init__", fail_if_called)
+    monkeypatch.setattr(RenderAdapter, "rollback", fail_if_called)
+    monkeypatch.setattr(RenderAdapter, "restart", fail_if_called)
+
+    rollback_update = propose_recovery(
+        {
+            "root_cause": "Latest deploy broke /checkout.",
+            "failure_type": "bad_deployment",
+            "confidence": 0.9,
+        }
+    )
+    assert rollback_update == {"proposed_action": "rollback"}
+
+    restart_update = propose_recovery(
+        {
+            "root_cause": "Worker memory exhausted under load.",
+            "failure_type": "resource_exhaustion",
+            "confidence": 0.85,
+        }
+    )
+    assert restart_update == {"proposed_action": "restart"}
+
+
+@pytest.mark.parametrize(
+    "state",
+    [
+        {},
+        {"root_cause": "Unable to determine root cause.", "failure_type": "unknown"},
+        {"root_cause": "Bad deploy", "failure_type": "bad_deployment", "confidence": 0.2},
+    ],
+)
+def test_propose_recovery_none_skips_render_and_records_reason(monkeypatch, state):
+    def fail_if_called(*args, **kwargs):
+        raise AssertionError("RenderAdapter must not be called when action is none")
+
+    monkeypatch.setattr(RenderAdapter, "__init__", fail_if_called)
+    monkeypatch.setattr(RenderAdapter, "rollback", fail_if_called)
+    monkeypatch.setattr(RenderAdapter, "restart", fail_if_called)
+
+    update = propose_recovery(state)
+    assert update["proposed_action"] == "none"
+    assert update["action_result"].startswith("No recovery action taken:")
+    assert "approved" not in update
+    assert "approved_at" not in update

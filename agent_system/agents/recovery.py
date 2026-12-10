@@ -102,6 +102,21 @@ def select_recovery_action(state: IncidentState | Mapping[str, Any]) -> Recovery
     return action
 
 
+def propose_recovery(state: IncidentState) -> IncidentState:
+    """Return the proposed recovery state update without external side effects.
+
+    Writes `proposed_action` (`rollback`, `restart`, or `none`). When the action
+    is `none`, also records `action_result` explaining why no recovery is proposed.
+    """
+    action, reason = explain_recovery_decision(state)
+    if action == "none":
+        return {
+            "proposed_action": "none",
+            "action_result": f"No recovery action taken: {reason}",
+        }
+    return {"proposed_action": action}
+
+
 def _validate_confidence(confidence: Any) -> str | None:
     if confidence is None:
         return None

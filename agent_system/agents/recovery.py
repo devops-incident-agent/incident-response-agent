@@ -2,18 +2,31 @@
 
 from __future__ import annotations
 
+import logging
 import math
+import os
 from collections.abc import Mapping
 from datetime import UTC, datetime
 from typing import Any, Literal
 
 from langgraph.types import interrupt
 
+from agent_system.adapters.base import PlatformAdapter
+from agent_system.adapters.render import (
+    RenderAdapter,
+    RenderClientError,
+    RenderConfigurationError,
+)
 from agent_system.graph.state import IncidentState
+
+logger = logging.getLogger(__name__)
 
 RecoveryAction = Literal["rollback", "restart", "none"]
 
 ACTIONABLE_ACTIONS: frozenset[str] = frozenset({"rollback", "restart"})
+_FAILED_DEPLOY_STATUSES: frozenset[str] = frozenset(
+    {"build_failed", "update_failed", "pre_deploy_failed", "canceled", "failed"}
+)
 VALID_ACTIONS: frozenset[str] = frozenset({"rollback", "restart", "none"})
 VALID_FAILURE_TYPES: frozenset[str] = frozenset(
     {
@@ -193,6 +206,183 @@ def approval_gate(state: IncidentState) -> IncidentState:
     if parsed is False:
         return _rejected_update(proposed_action)
     return _pending_update(proposed_action)
+
+
+def execute_recovery(
+    state: IncidentState,
+    render_adapter: PlatformAdapter | None = None,
+) -> IncidentState:
+    """Apply an approved recovery action via the platform adapter.
+
+    Never executes Render calls when `proposed_action` is `none`, pending,
+    or rejected. Records an honest `action_result` on both success and failure.
+    """
+    if not isinstance(state, Mapping):
+        return {"action_result": "No recovery action taken: Incident state must be a mapping."}
+
+    proposed_action = state.get("proposed_action")
+    if not is_action_approved(state):
+        if proposed_action == "none":
+            if state.get("action_result"):
+                return {}
+            return {"action_result": "No recovery action taken: no actionable recovery proposed."}
+        if state.get("approved") is False:
+            if state.get("action_result"):
+                return {}
+            return {"action_result": f"Recovery action '{proposed_action}' rejected by human operator."}
+        return {
+            "action_result": (
+                f"Recovery action '{proposed_action or 'none'}' cannot execute without approval."
+            )
+        }
+
+    approved_at = state.get("approved_at")
+    result_update: IncidentState = {}
+    if not isinstance(approved_at, str) or not approved_at.strip():
+        result_update["approved_at"] = datetime.now(UTC).isoformat()
+
+    try:
+        service_id = _resolve_service_id(state, render_adapter)
+        if render_adapter is None:
+            with RenderAdapter() as adapter:
+                result_update["action_result"] = _run_adapter_action(
+                    adapter,
+                    str(proposed_action),
+                    service_id,
+                    state,
+                )
+        else:
+            result_update["action_result"] = _run_adapter_action(
+                render_adapter,
+                str(proposed_action),
+                service_id,
+                state,
+            )
+    except (RenderClientError, ValueError, RuntimeError, OSError) as exc:
+        logger.warning("Recovery action '%s' failed: %s", proposed_action, exc)
+        result_update["action_result"] = f"Recovery action '{proposed_action}' failed: {exc}"
+
+    return result_update
+
+
+def recovery(
+    state: IncidentState,
+    render_adapter: PlatformAdapter | None = None,
+) -> IncidentState:
+    """Run the full Recovery Agent step: propose -> approve -> execute."""
+    if not isinstance(state, Mapping):
+        return {
+            "proposed_action": "none",
+            "action_result": "No recovery action taken: Incident state must be a mapping.",
+        }
+
+    merged: dict[str, Any] = dict(state)
+    updates: dict[str, Any] = {}
+
+    if merged.get("proposed_action") not in VALID_ACTIONS:
+        proposal = propose_recovery(merged)
+        updates.update(proposal)
+        merged.update(proposal)
+
+    if merged.get("proposed_action") == "none":
+        return updates
+
+    approval = approval_gate(merged)
+    updates.update(approval)
+    merged.update(approval)
+
+    if not is_action_approved(merged):
+        return updates
+
+    execution = execute_recovery(merged, render_adapter=render_adapter)
+    updates.update(execution)
+    return updates
+
+
+def recover(
+    state: IncidentState,
+    render_adapter: PlatformAdapter | None = None,
+) -> IncidentState:
+    """Compatibility alias for workflow nodes."""
+    return recovery(state, render_adapter=render_adapter)
+
+
+def _resolve_service_id(
+    state: Mapping[str, Any],
+    render_adapter: PlatformAdapter | None,
+) -> str:
+    service_id = (
+        state.get("service_id")
+        or os.getenv("RENDER_SERVICE_ID", "")
+        or getattr(render_adapter, "service_id", "")
+    )
+    if not isinstance(service_id, str) or not service_id.strip():
+        raise RenderConfigurationError("Render service is not configured; set RENDER_SERVICE_ID")
+    return service_id.strip()
+
+
+def _run_adapter_action(
+    adapter: PlatformAdapter,
+    action: str,
+    service_id: str,
+    state: Mapping[str, Any],
+) -> str:
+    if action == "restart":
+        response = adapter.restart(service_id)
+        status = response.get("status", "accepted") if isinstance(response, Mapping) else "accepted"
+        return f"Service restart triggered successfully (status={status})."
+
+    if action == "rollback":
+        target_deploy_id = _resolve_rollback_deploy_id(adapter, service_id, state)
+        response = adapter.rollback(service_id, target_deploy_id)
+        if isinstance(response, Mapping):
+            new_deploy_id = response.get("id") or response.get("deployId") or "unknown"
+            status = response.get("status") or "triggered"
+            return (
+                f"Rollback triggered successfully "
+                f"(deploy_id={new_deploy_id}, target_deploy_id={target_deploy_id}, status={status})."
+            )
+        return f"Rollback triggered successfully (target_deploy_id={target_deploy_id})."
+
+    raise ValueError(f"Unsupported recovery action: {action}")
+
+
+def _resolve_rollback_deploy_id(
+    adapter: PlatformAdapter,
+    service_id: str,
+    state: Mapping[str, Any],
+) -> str:
+    deployment = state.get("deployment")
+    current_deploy_id: str | None = None
+    if isinstance(deployment, Mapping):
+        explicit_target = deployment.get("rollback_deploy_id") or deployment.get(
+            "previous_deploy_id"
+        )
+        if isinstance(explicit_target, str) and explicit_target.strip():
+            return explicit_target.strip()
+        current_deploy_id = _extract_deploy_id(deployment)
+
+    deployments = adapter.get_deployments(service_id)
+    candidates = deployments if current_deploy_id else deployments[1:]
+    for candidate in candidates:
+        if not isinstance(candidate, Mapping):
+            continue
+        candidate_id = _extract_deploy_id(candidate)
+        if not candidate_id or candidate_id == current_deploy_id:
+            continue
+        status = str(candidate.get("status") or "").lower()
+        if status in _FAILED_DEPLOY_STATUSES:
+            continue
+        return candidate_id
+
+    raise RenderClientError("No previous deployment found to roll back to.")
+
+
+def _extract_deploy_id(deployment: Mapping[str, Any]) -> str | None:
+    deploy_id = deployment.get("id") or deployment.get("deployId")
+    if isinstance(deploy_id, str) and deploy_id.strip():
+        return deploy_id.strip()
+    return None
 
 
 def _pending_update(proposed_action: str) -> IncidentState:

@@ -1,17 +1,20 @@
 from datetime import datetime
 
+import httpx
 import pytest
 from langgraph.checkpoint.memory import MemorySaver
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import Command
 
-from agent_system.adapters.render import RenderAdapter
+from agent_system.adapters.render import RenderAdapter, RenderClientError
 from agent_system.agents.recovery import (
     VALID_ACTIONS,
     approval_gate,
+    execute_recovery,
     explain_recovery_decision,
     is_action_approved,
     propose_recovery,
+    recovery,
     select_recovery_action,
 )
 from agent_system.graph.state import IncidentState
@@ -264,3 +267,181 @@ def test_approval_gate_pauses_and_resumes_in_langgraph(monkeypatch):
     assert resumed_rejected["approved"] is False
     assert "rejected" in resumed_rejected["action_result"]
     assert "approved_at" not in resumed_rejected
+
+
+class _FakeAdapter:
+    def __init__(self, deployments=None, rollback_error=None, restart_error=None):
+        self.service_id = "srv-1"
+        self.deployments = deployments if deployments is not None else []
+        self.rollback_error = rollback_error
+        self.restart_error = restart_error
+        self.calls = []
+
+    def get_deployments(self, service_id: str) -> list[dict]:
+        self.calls.append(("get_deployments", service_id))
+        return list(self.deployments)
+
+    def rollback(self, service_id: str, deploy_id: str) -> dict:
+        self.calls.append(("rollback", service_id, deploy_id))
+        if self.rollback_error:
+            raise self.rollback_error
+        return {"id": "dep-rollback-1", "status": "created"}
+
+    def restart(self, service_id: str) -> dict:
+        self.calls.append(("restart", service_id))
+        if self.restart_error:
+            raise self.restart_error
+        return {"status": "accepted"}
+
+
+def test_execute_recovery_never_calls_adapter_unless_approved():
+    adapter = _FakeAdapter()
+
+    pending = execute_recovery(
+        {"proposed_action": "rollback", "approved": None},
+        render_adapter=adapter,
+    )
+    rejected = execute_recovery(
+        {"proposed_action": "restart", "approved": False},
+        render_adapter=adapter,
+    )
+    none_action = execute_recovery(
+        {"proposed_action": "none", "approved": True},
+        render_adapter=adapter,
+    )
+
+    assert "cannot execute without approval" in pending["action_result"]
+    assert "rejected" in rejected["action_result"]
+    assert "No recovery action taken" in none_action["action_result"]
+    assert adapter.calls == []
+
+
+def test_execute_recovery_rollback_picks_previous_non_failed_deploy():
+    adapter = _FakeAdapter(
+        deployments=[
+            {"id": "dep-3", "status": "live"},
+            {"id": "dep-2", "status": "build_failed"},
+            {"id": "dep-1", "status": "deactivated"},
+        ]
+    )
+
+    update = execute_recovery(
+        {
+            "proposed_action": "rollback",
+            "approved": True,
+            "deployment": {"id": "dep-3", "status": "live"},
+        },
+        render_adapter=adapter,
+    )
+
+    assert adapter.calls == [
+        ("get_deployments", "srv-1"),
+        ("rollback", "srv-1", "dep-1"),
+    ]
+    assert "Rollback triggered successfully" in update["action_result"]
+    assert "target_deploy_id=dep-1" in update["action_result"]
+    assert datetime.fromisoformat(update["approved_at"]).tzinfo is not None
+
+
+def test_execute_recovery_uses_explicit_rollback_deploy_id():
+    adapter = _FakeAdapter()
+
+    update = execute_recovery(
+        {
+            "proposed_action": "rollback",
+            "approved": True,
+            "approved_at": "2026-12-10T10:00:00+00:00",
+            "deployment": {"id": "dep-3", "rollback_deploy_id": "dep-1"},
+        },
+        render_adapter=adapter,
+    )
+
+    assert adapter.calls == [("rollback", "srv-1", "dep-1")]
+    assert "target_deploy_id=dep-1" in update["action_result"]
+    assert "approved_at" not in update
+
+
+def test_execute_recovery_reports_failures_honestly():
+    no_prev_adapter = _FakeAdapter(deployments=[{"id": "dep-1", "status": "live"}])
+    no_prev_result = execute_recovery(
+        {
+            "proposed_action": "rollback",
+            "approved": True,
+            "deployment": {"id": "dep-1"},
+        },
+        render_adapter=no_prev_adapter,
+    )
+    assert "failed:" in no_prev_result["action_result"]
+    assert "No previous deployment found" in no_prev_result["action_result"]
+
+    error_adapter = _FakeAdapter(restart_error=RenderClientError("Render API 503"))
+    error_result = execute_recovery(
+        {"proposed_action": "restart", "approved": True},
+        render_adapter=error_adapter,
+    )
+    assert error_result["action_result"] == "Recovery action 'restart' failed: Render API 503"
+
+
+def test_recovery_end_to_end_in_langgraph_with_mocked_render(monkeypatch):
+    monkeypatch.setenv("LANGSMITH_TRACING", "false")
+    monkeypatch.setenv("RENDER_API_KEY", "test-key")
+    monkeypatch.setenv("RENDER_SERVICE_ID", "srv-1")
+
+    seen_requests: list[tuple[str, str]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen_requests.append((request.method, request.url.path))
+        if request.url.path.endswith("/deploys"):
+            return httpx.Response(
+                200,
+                json=[
+                    {"id": "dep-2", "status": "live"},
+                    {"id": "dep-1", "status": "deactivated"},
+                ],
+            )
+        if request.url.path.endswith("/rollback"):
+            return httpx.Response(201, json={"id": "dep-3", "status": "created"})
+        return httpx.Response(202)
+
+    adapter = RenderAdapter(
+        api_key="test-key",
+        service_id="srv-1",
+        client=httpx.Client(transport=httpx.MockTransport(handler)),
+    )
+
+    builder = StateGraph(IncidentState)
+    builder.add_node("recovery", lambda state: recovery(state, render_adapter=adapter))
+    builder.add_edge(START, "recovery")
+    builder.add_edge("recovery", END)
+    graph = builder.compile(checkpointer=MemorySaver())
+
+    initial_state: IncidentState = {
+        "incident_id": "INC-202",
+        "root_cause": "Latest deploy introduced KeyError in /checkout",
+        "failure_type": "bad_deployment",
+        "confidence": 0.92,
+        "deployment": {"id": "dep-2", "status": "live"},
+    }
+
+    reject_cfg = {"configurable": {"thread_id": "e2e-reject"}}
+    paused = graph.invoke(initial_state, config=reject_cfg)
+    assert "__interrupt__" in paused
+    assert paused["__interrupt__"][0].value["proposed_action"] == "rollback"
+    assert seen_requests == []
+
+    rejected = graph.invoke(Command(resume=False), config=reject_cfg)
+    assert rejected["proposed_action"] == "rollback"
+    assert rejected["approved"] is False
+    assert "rejected" in rejected["action_result"]
+    assert seen_requests == []
+
+    approve_cfg = {"configurable": {"thread_id": "e2e-approve"}}
+    graph.invoke(initial_state, config=approve_cfg)
+    approved = graph.invoke(Command(resume=True), config=approve_cfg)
+    assert approved["proposed_action"] == "rollback"
+    assert approved["approved"] is True
+    assert "Rollback triggered successfully" in approved["action_result"]
+    assert seen_requests == [
+        ("GET", "/v1/services/srv-1/deploys"),
+        ("POST", "/v1/services/srv-1/rollback"),
+    ]

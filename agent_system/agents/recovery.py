@@ -4,12 +4,16 @@ from __future__ import annotations
 
 import math
 from collections.abc import Mapping
+from datetime import UTC, datetime
 from typing import Any, Literal
+
+from langgraph.types import interrupt
 
 from agent_system.graph.state import IncidentState
 
 RecoveryAction = Literal["rollback", "restart", "none"]
 
+ACTIONABLE_ACTIONS: frozenset[str] = frozenset({"rollback", "restart"})
 VALID_ACTIONS: frozenset[str] = frozenset({"rollback", "restart", "none"})
 VALID_FAILURE_TYPES: frozenset[str] = frozenset(
     {
@@ -115,6 +119,104 @@ def propose_recovery(state: IncidentState) -> IncidentState:
             "action_result": f"No recovery action taken: {reason}",
         }
     return {"proposed_action": action}
+
+
+def is_action_approved(state: IncidentState | Mapping[str, Any]) -> bool:
+    """Return True only when an actionable recovery is explicitly approved."""
+    return (
+        isinstance(state, Mapping)
+        and state.get("proposed_action") in ACTIONABLE_ACTIONS
+        and state.get("approved") is True
+    )
+
+
+def approval_gate(state: IncidentState) -> IncidentState:
+    """Pause for human approval before an actionable recovery can proceed.
+
+    Never defaults `approved` to True and never triggers Render calls. Records
+    `approved_at` in UTC ISO-8601 format only when approval is explicitly granted.
+    """
+    if not isinstance(state, Mapping):
+        return {
+            "proposed_action": "none",
+            "action_result": "No recovery action taken: Incident state must be a mapping.",
+        }
+
+    proposed_action = state.get("proposed_action")
+    if proposed_action not in ACTIONABLE_ACTIONS:
+        if proposed_action == "none" and state.get("action_result"):
+            return {}
+        return {
+            "proposed_action": "none",
+            "action_result": "No recovery action taken: no actionable recovery proposed.",
+        }
+
+    approved = state.get("approved")
+    if approved is True:
+        existing_ts = state.get("approved_at")
+        approved_at = (
+            existing_ts
+            if isinstance(existing_ts, str) and existing_ts.strip()
+            else datetime.now(UTC).isoformat()
+        )
+        return {"approved": True, "approved_at": approved_at}
+
+    if approved is False:
+        return _rejected_update(proposed_action)
+
+    if approved is not None:
+        return {
+            "approved": None,
+            "action_result": (
+                f"Recovery action '{proposed_action}' is awaiting explicit boolean approval."
+            ),
+        }
+
+    payload = {
+        "incident_id": state.get("incident_id"),
+        "proposed_action": proposed_action,
+        "root_cause": state.get("root_cause", ""),
+        "failure_type": state.get("failure_type", "unknown"),
+        "confidence": state.get("confidence"),
+        "suspect_commit": state.get("suspect_commit", ""),
+    }
+    try:
+        decision = interrupt(payload)
+    except RuntimeError as exc:
+        if "outside of a runnable context" not in str(exc):
+            raise
+        return _pending_update(proposed_action)
+
+    parsed = _parse_approval_decision(decision)
+    if parsed is True:
+        return {"approved": True, "approved_at": datetime.now(UTC).isoformat()}
+    if parsed is False:
+        return _rejected_update(proposed_action)
+    return _pending_update(proposed_action)
+
+
+def _pending_update(proposed_action: str) -> IncidentState:
+    return {
+        "approved": None,
+        "action_result": f"Recovery action '{proposed_action}' is awaiting human approval.",
+    }
+
+
+def _rejected_update(proposed_action: str) -> IncidentState:
+    return {
+        "approved": False,
+        "action_result": f"Recovery action '{proposed_action}' rejected by human operator.",
+    }
+
+
+def _parse_approval_decision(decision: Any) -> bool | None:
+    if isinstance(decision, bool):
+        return decision
+    if isinstance(decision, Mapping):
+        approved = decision.get("approved")
+        if isinstance(approved, bool):
+            return approved
+    return None
 
 
 def _validate_confidence(confidence: Any) -> str | None:

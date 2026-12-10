@@ -1,12 +1,20 @@
+from datetime import datetime
+
 import pytest
+from langgraph.checkpoint.memory import MemorySaver
+from langgraph.graph import END, START, StateGraph
+from langgraph.types import Command
 
 from agent_system.adapters.render import RenderAdapter
 from agent_system.agents.recovery import (
     VALID_ACTIONS,
+    approval_gate,
     explain_recovery_decision,
+    is_action_approved,
     propose_recovery,
     select_recovery_action,
 )
+from agent_system.graph.state import IncidentState
 
 
 @pytest.mark.parametrize(
@@ -178,3 +186,81 @@ def test_propose_recovery_none_skips_render_and_records_reason(monkeypatch, stat
     assert update["action_result"].startswith("No recovery action taken:")
     assert "approved" not in update
     assert "approved_at" not in update
+
+
+def test_approval_gate_pending_and_non_bool_do_not_approve():
+    pending = approval_gate({"proposed_action": "rollback"})
+    assert pending["approved"] is None
+    assert "awaiting human approval" in pending["action_result"]
+    assert "approved_at" not in pending
+    assert not is_action_approved({"proposed_action": "rollback", **pending})
+
+    for truthy_non_bool in ("yes", 1, "true"):
+        malformed = approval_gate({"proposed_action": "restart", "approved": truthy_non_bool})
+        assert malformed["approved"] is None
+        assert "approved_at" not in malformed
+        assert not is_action_approved({"proposed_action": "restart", "approved": truthy_non_bool})
+
+
+def test_approval_gate_rejected_never_records_approved_at():
+    update = approval_gate({"proposed_action": "rollback", "approved": False})
+    assert update["approved"] is False
+    assert "rejected" in update["action_result"]
+    assert "approved_at" not in update
+    assert not is_action_approved({"proposed_action": "rollback", **update})
+
+
+def test_approval_gate_approved_records_iso_utc_timestamp():
+    update = approval_gate({"proposed_action": "restart", "approved": True})
+    assert update["approved"] is True
+    parsed = datetime.fromisoformat(update["approved_at"])
+    assert parsed.tzinfo is not None
+    assert is_action_approved({"proposed_action": "restart", **update})
+
+
+def test_approval_gate_skips_when_action_is_none():
+    existing = {"proposed_action": "none", "action_result": "No recovery action taken: test"}
+    assert approval_gate(existing) == {}
+    assert not is_action_approved({"proposed_action": "none", "approved": True})
+
+
+def test_approval_gate_pauses_and_resumes_in_langgraph(monkeypatch):
+    monkeypatch.setenv("LANGSMITH_TRACING", "false")
+
+    def fail_if_called(*args, **kwargs):
+        raise AssertionError("RenderAdapter must not be called during approval gate")
+
+    monkeypatch.setattr(RenderAdapter, "__init__", fail_if_called)
+
+    builder = StateGraph(IncidentState)
+    builder.add_node("propose", propose_recovery)
+    builder.add_node("approve", approval_gate)
+    builder.add_edge(START, "propose")
+    builder.add_edge("propose", "approve")
+    builder.add_edge("approve", END)
+    graph = builder.compile(checkpointer=MemorySaver())
+
+    initial_state: IncidentState = {
+        "incident_id": "INC-101",
+        "root_cause": "Bad deploy broke /checkout",
+        "failure_type": "bad_deployment",
+        "confidence": 0.9,
+    }
+
+    approved_config = {"configurable": {"thread_id": "thread-approve"}}
+    paused = graph.invoke(initial_state, config=approved_config)
+    assert paused["proposed_action"] == "rollback"
+    assert "__interrupt__" in paused
+    assert paused["__interrupt__"][0].value["proposed_action"] == "rollback"
+    assert "approved_at" not in paused
+
+    resumed_approved = graph.invoke(Command(resume=True), config=approved_config)
+    assert resumed_approved["approved"] is True
+    assert datetime.fromisoformat(resumed_approved["approved_at"]).tzinfo is not None
+
+    rejected_config = {"configurable": {"thread_id": "thread-reject"}}
+    graph.invoke(initial_state, config=rejected_config)
+    resumed_rejected = graph.invoke(Command(resume={"approved": False}), config=rejected_config)
+    assert resumed_rejected["approved"] is False
+    assert "rejected" in resumed_rejected["action_result"]
+    assert "approved_at" not in resumed_rejected

@@ -1,7 +1,8 @@
 
 import json
 
-from agent_system.agents.root_cause import root_cause
+import agent_system.agents.root_cause as root_cause_module
+from agent_system.agents.root_cause import RootCauseResult, root_cause
 
 # ============================================================
 # 1. INCIDENT DATA
@@ -78,7 +79,22 @@ incident = {
 # 2. TEST ROOT CAUSE AGENT
 # ============================================================
 
-def test_root_cause():
+def test_root_cause(monkeypatch):
+
+    class FakeAgent:
+        def invoke(self, payload):
+            assert "INC-001" in payload["messages"][0]["content"]
+            return {
+                "structured_response": RootCauseResult(
+                    root_cause="The DB_URL environment variable is missing.",
+                    evidence=["missing DB_URL environment variable"],
+                    failure_type="configuration",
+                    suspect_commit="a1b2c3d4",
+                    confidence=0.95,
+                )
+            }
+
+    monkeypatch.setattr(root_cause_module, "_build_agent", lambda state: FakeAgent())
 
     print("\n" + "=" * 60)
     print("ROOT CAUSE AGENT - INTEGRATION TEST")

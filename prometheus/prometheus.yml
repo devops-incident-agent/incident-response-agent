@@ -7,8 +7,8 @@ rule_files:
 
 scrape_configs:
   - job_name: demo_app
-    scheme: http
+    scheme: https
     metrics_path: /metrics/
     static_configs:
-      - targets: ["host.docker.internal:8000"]
-      
+      - targets:
+          - "incident-demo-shop-asad-b5guhxb6fbc6ftc3.centralindia-01.azurewebsites.net"

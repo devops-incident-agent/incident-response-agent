@@ -39,8 +39,9 @@ This project models that process as a workflow with a shared incident record. Ea
 | Prometheus | Implemented for local use | Scrapes the shop and evaluates error-rate and latency alerts. |
 | Traffic and fault scripts | Implemented | Generate repeatable requests and start the shop in a selected fault mode. |
 | Monitoring Agent | Implemented as a single check | Reads the current error rate and returns an incident update when it exceeds the threshold. |
-| GitHub and Render integrations | Planned | Supply recent commits, changed files, logs, and deployment information. |
-| Log Analysis, Root Cause, Recovery, and Verification agents | Planned | Investigate, diagnose, recover, and verify through the shared workflow. |
+| GitHub and Render integrations | Read-only integration implemented | Supply recent commits, changed files, logs, and deployment information. |
+| Log Analysis Agent | Implemented as an evidence collector | Combines Render logs, deployment history, and GitHub changes into the shared incident state. |
+| Root Cause, Recovery, and Verification agents | Planned | Diagnose, recover, and verify through the shared workflow. |
 | LangGraph orchestration, incident API, and persistence | Planned | Connect the agents, expose workflow operations, and store incident records. |
 | Streamlit dashboard and incident reports | Planned | Show incident status and recovery outcomes. |
 | Hosted demo shop | Pending | Deploy the shop on Render and verify that Prometheus can scrape the hosted endpoint. |
@@ -97,10 +98,10 @@ The current Monitoring Agent runs one check per invocation. Continuous agent exe
 incident-response-agent/
 ├── .github/                          # CI, PR template, and code ownership
 ├── agent_system/
-│   ├── adapters/                    # Platform adapter contract and Render scaffold
+│   ├── adapters/                    # Platform adapter contract and Render integration
 │   ├── agents/
 │   │   ├── monitoring.py            # Implemented error-rate decision
-│   │   ├── log_analysis.py          # Planned agent
+│   │   ├── log_analysis.py          # Implemented evidence collector
 │   │   ├── root_cause.py            # Planned agent
 │   │   ├── recovery.py              # Planned agent
 │   │   └── verification.py          # Planned agent
@@ -109,7 +110,7 @@ incident-response-agent/
 │   ├── graph/
 │   │   └── state.py                 # Shared IncidentState contract
 │   └── integrations/
-│       ├── github_client.py         # GitHub integration scaffold
+│       ├── github_client.py         # GitHub commits and changed files
 │       └── prometheus_client.py     # Prometheus error-rate query
 ├── demo_app/
 │   ├── main.py                      # Demo shop, fault modes, and metrics
@@ -337,12 +338,21 @@ Confirm that [Prometheus Targets](http://localhost:9090/targets) shows the Rende
 |---|---|
 | `FAULT_MODE` | Demo shop behavior. Accepts `none`, `errors`, or `slow`. |
 | `PROMETHEUS_URL` | Base URL read by the Monitoring Agent. Defaults to `http://localhost:9090`. |
-| `RENDER_API_KEY`, `RENDER_SERVICE_ID` | Planned Render integration |
-| `GITHUB_TOKEN`, `GITHUB_WEBHOOK_SECRET` | Planned GitHub integration |
+| `RENDER_API_KEY`, `RENDER_SERVICE_ID`, `RENDER_OWNER_ID` | Read-only Render integration. The owner ID can be omitted when the service lookup returns it. |
+| `GITHUB_TOKEN`, `GITHUB_REPOSITORY` | Read-only GitHub integration. A token is optional for public repositories and recommended for higher rate limits. |
+| `GITHUB_OWNER`, `GITHUB_REPO`, `GITHUB_WEBHOOK_SECRET` | Alternative GitHub repository configuration and planned webhook handling |
 | `MONGODB_URI`, `MONGODB_DB` | Planned incident storage |
 | `OPENAI_API_KEY`, `LANGSMITH_TRACING`, `LANGSMITH_API_KEY`, `LANGSMITH_PROJECT` | Planned model integration, tracing, and evaluation |
 
 The current Prometheus client reads `PROMETHEUS_URL` from the process environment. To override it, set the variable in the terminal that runs the agent.
+
+The GitHub and Render clients load `.env` automatically. Log analysis can be run after Monitoring creates an incident:
+
+```python
+from agent_system.agents.log_analysis import log_analysis
+
+evidence = log_analysis({"incident_id": "incident-123"})
+```
 
 ## Testing and troubleshooting
 
@@ -372,6 +382,7 @@ bash -n scripts/run_demo_fault.sh
 | Prometheus target is `DOWN` | Read the target’s error message. Check `/metrics/`, the configured address, and whether the container can reach the app. |
 | Error rate returns `None` | Generate traffic across multiple scrape intervals, then retry while the samples are recent. |
 | Monitoring Agent returns `{}` during fault testing | Print the measured error rate. Also check whether the supplied state already has an active incident. |
+| Log Analysis Agent reports missing configuration | Set `GITHUB_REPOSITORY`, `RENDER_API_KEY`, and `RENDER_SERVICE_ID` in `.env`; set `RENDER_OWNER_ID` when Render cannot return the service owner. |
 
 ## Contributing
 

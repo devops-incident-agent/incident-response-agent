@@ -6,7 +6,12 @@ from langgraph.checkpoint.memory import MemorySaver
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import Command
 
+from agent_system.adapters.base import PlatformAdapter
 from agent_system.adapters.render import RenderAdapter, RenderClientError
+from agent_system.agents import log_analysis as log_analysis_module
+from agent_system.agents import monitoring as monitoring_module
+from agent_system.agents import recovery as recovery_module
+from agent_system.agents import root_cause as root_cause_module
 from agent_system.agents.recovery import (
     VALID_ACTIONS,
     approval_gate,
@@ -17,6 +22,7 @@ from agent_system.agents.recovery import (
     recovery,
     select_recovery_action,
 )
+from agent_system.agents.root_cause import RootCauseResult
 from agent_system.graph.state import IncidentState
 
 
@@ -445,3 +451,162 @@ def test_recovery_end_to_end_in_langgraph_with_mocked_render(monkeypatch):
         ("GET", "/v1/services/srv-1/deploys"),
         ("POST", "/v1/services/srv-1/rollback"),
     ]
+
+
+def test_render_adapter_implements_platform_adapter_contract():
+    assert issubclass(RenderAdapter, PlatformAdapter)
+
+
+def test_execute_recovery_default_adapter_uses_context_manager(monkeypatch):
+    events: list[str] = []
+
+    class _ManagedFakeAdapter:
+        service_id = "srv-1"
+
+        def __enter__(self):
+            events.append("enter")
+            return self
+
+        def __exit__(self, exc_type, exc_value, traceback):
+            events.append("exit")
+
+        def restart(self, service_id: str) -> dict:
+            events.append(f"restart:{service_id}")
+            return {"status": "accepted"}
+
+    monkeypatch.setenv("RENDER_SERVICE_ID", "srv-1")
+    monkeypatch.setattr(recovery_module, "RenderAdapter", _ManagedFakeAdapter)
+
+    result = execute_recovery({"proposed_action": "restart", "approved": True})
+    assert events == ["enter", "restart:srv-1", "exit"]
+    assert "Service restart triggered successfully" in result["action_result"]
+
+
+def test_multi_agent_langgraph_pipeline_monitoring_to_recovery(monkeypatch):
+    monkeypatch.setenv("LANGSMITH_TRACING", "false")
+    monkeypatch.setenv("RENDER_API_KEY", "test-key")
+    monkeypatch.setenv("RENDER_SERVICE_ID", "srv-1")
+    monkeypatch.delenv("GITHUB_REPOSITORY", raising=False)
+    monkeypatch.delenv("GITHUB_OWNER", raising=False)
+    monkeypatch.delenv("GITHUB_REPO", raising=False)
+
+    monkeypatch.setattr(monitoring_module, "get_error_rate", lambda: 0.25)
+
+    render_requests: list[tuple[str, str]] = []
+
+    def render_handler(request: httpx.Request) -> httpx.Response:
+        render_requests.append((request.method, request.url.path))
+        if request.url.path.endswith("/logs"):
+            return httpx.Response(
+                200,
+                json={
+                    "hasMore": False,
+                    "logs": [{"message": "ERROR KeyError 'discount_code' on /checkout"}],
+                },
+            )
+        if request.url.path.endswith("/deploys"):
+            return httpx.Response(
+                200,
+                json=[
+                    {"id": "dep-2", "status": "live"},
+                    {"id": "dep-1", "status": "deactivated"},
+                ],
+            )
+        if request.url.path.endswith("/rollback"):
+            return httpx.Response(201, json={"id": "dep-3", "status": "created"})
+        return httpx.Response(202)
+
+    adapter = RenderAdapter(
+        api_key="test-key",
+        service_id="srv-1",
+        owner_id="owner-1",
+        client=httpx.Client(transport=httpx.MockTransport(render_handler)),
+    )
+
+    class _FakeGitHub:
+        def get_commits(self, limit: int = 20):
+            return [
+                {
+                    "sha": "abc12345",
+                    "message": "Update checkout discount logic",
+                    "changed_files": [{"filename": "demo_app/main.py"}],
+                }
+            ]
+
+    diagnosis_box = {
+        "result": RootCauseResult(
+            root_cause="Deploy dep-2 introduced KeyError in checkout.",
+            evidence=["ERROR KeyError 'discount_code' on /checkout", "abc12345"],
+            failure_type="bad_deployment",
+            suspect_commit="abc12345",
+            confidence=0.9,
+        )
+    }
+
+    class _FakeRootCauseAgent:
+        def invoke(self, payload):
+            return {"structured_response": diagnosis_box["result"]}
+
+    monkeypatch.setattr(root_cause_module, "_build_agent", lambda state: _FakeRootCauseAgent())
+
+    builder = StateGraph(IncidentState)
+    builder.add_node("monitor", monitoring_module.monitor)
+    builder.add_node(
+        "log_analysis",
+        lambda s: log_analysis_module.log_analysis(
+            s,
+            github_client=_FakeGitHub(),
+            render_adapter=adapter,
+        ),
+    )
+    builder.add_node("root_cause", root_cause_module.root_cause)
+    builder.add_node("propose_recovery", propose_recovery)
+    builder.add_node("approval_gate", approval_gate)
+    builder.add_node(
+        "execute_recovery",
+        lambda s: execute_recovery(s, render_adapter=adapter),
+    )
+
+    builder.add_edge(START, "monitor")
+    builder.add_edge("monitor", "log_analysis")
+    builder.add_edge("log_analysis", "root_cause")
+    builder.add_edge("root_cause", "propose_recovery")
+    builder.add_conditional_edges(
+        "propose_recovery",
+        lambda s: "approval_gate" if s.get("proposed_action") in {"rollback", "restart"} else END,
+    )
+    builder.add_conditional_edges(
+        "approval_gate",
+        lambda s: "execute_recovery" if is_action_approved(s) else END,
+    )
+    builder.add_edge("execute_recovery", END)
+
+    graph = builder.compile(checkpointer=MemorySaver())
+
+    rollback_cfg = {"configurable": {"thread_id": "pipeline-rollback"}}
+    paused = graph.invoke({}, config=rollback_cfg)
+    assert paused["status"] == "open"
+    assert paused["proposed_action"] == "rollback"
+    assert "__interrupt__" in paused
+    assert not any(method == "POST" for method, _ in render_requests)
+
+    completed = graph.invoke(Command(resume=True), config=rollback_cfg)
+    assert completed["approved"] is True
+    assert datetime.fromisoformat(completed["approved_at"]).tzinfo is not None
+    assert "Rollback triggered successfully" in completed["action_result"]
+    assert ("POST", "/v1/services/srv-1/rollback") in render_requests
+
+    render_requests.clear()
+    diagnosis_box["result"] = RootCauseResult(
+        root_cause="Insufficient evidence to determine cause.",
+        evidence=["No conclusive error correlation"],
+        failure_type="unknown",
+        suspect_commit=None,
+        confidence=0.2,
+    )
+    none_cfg = {"configurable": {"thread_id": "pipeline-none"}}
+    none_result = graph.invoke({}, config=none_cfg)
+    assert none_result["proposed_action"] == "none"
+    assert "No recovery action taken" in none_result["action_result"]
+    assert "__interrupt__" not in none_result
+    assert not any(method == "POST" for method, _ in render_requests)

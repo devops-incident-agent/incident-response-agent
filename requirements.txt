@@ -1,5 +1,6 @@
 langgraph
 langchain
+langchain-groq
 langsmith
 fastapi
 uvicorn

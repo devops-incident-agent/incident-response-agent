@@ -18,6 +18,16 @@ class IncidentState(TypedDict, total=False):
     # Root Cause Agent
     root_cause: str
     evidence: list[str]
+    failure_type: Literal[
+        "bad_deployment",
+        "code_bug",
+        "resource_exhaustion",
+        "dependency_failure",
+        "configuration",
+        "unknown",
+    ]
+    suspect_commit: str
+    confidence: float # 0.0 - 1.0
 
     # Recovery Agent + human approval
     proposed_action: Literal["rollback", "restart", "none"]

@@ -18,6 +18,7 @@ ERROR_PATTERN = re.compile(
     r"\b(?:error|exception|traceback|fatal|failed|failure)\b|\b5\d\d\b",
     re.IGNORECASE,
 )
+
 MAX_SUMMARY_LENGTH = 2_000
 
 
@@ -38,6 +39,7 @@ def log_analysis(
 
     if render_adapter is None and service_id:
         render_adapter = RenderAdapter()
+
     if render_adapter is not None and service_id:
         fetched_logs = render_adapter.get_logs(service_id)
         deployments = render_adapter.get_deployments(service_id)
@@ -49,8 +51,10 @@ def log_analysis(
         os.getenv("GITHUB_REPOSITORY")
         or (os.getenv("GITHUB_OWNER") and os.getenv("GITHUB_REPO"))
     )
+
     if github_client is None and repository_configured:
         github_client = GitHubClient()
+
     if github_client is not None:
         existing_commits = github_client.get_commits(limit=20)
 
@@ -59,8 +63,10 @@ def log_analysis(
         "commits": existing_commits,
         "error_summary": summarize_evidence(existing_logs, existing_commits, deployment),
     }
+
     if deployment:
         result["deployment"] = deployment
+        
     return result
 
 

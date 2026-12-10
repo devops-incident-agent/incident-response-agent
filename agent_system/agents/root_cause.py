@@ -180,6 +180,6 @@ def root_cause(state: IncidentState) -> IncidentState:
     }
 
 
-def diagnose(state: IncidentState, model: Any = None) -> IncidentState:
+def diagnose(state: IncidentState) -> IncidentState:
     """Compatibility name for workflow nodes."""
-    return root_cause(state, model=model)
+    return root_cause(state)

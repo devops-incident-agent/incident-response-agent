@@ -12,11 +12,13 @@ ERROR_RATE_QUERY = """
 def get_error_rate() -> float | None:
     """Read the demo app's HTTP 5xx fraction from Prometheus."""
     base_url = os.getenv("PROMETHEUS_URL", "http://localhost:9090").rstrip("/")
+
     response = httpx.get(
         f"{base_url}/api/v1/query",
         params={"query": ERROR_RATE_QUERY},
         timeout=5.0,
     )
+    
     response.raise_for_status()
 
     payload = response.json()

@@ -1,4 +1,4 @@
-"""Read-only Render adapter for logs and deployment history."""
+"""Render adapter for service logs, deployments, rollback, and restart."""
 
 from __future__ import annotations
 
@@ -23,7 +23,7 @@ class RenderConfigurationError(RenderClientError):
 
 
 class RenderAdapter(PlatformAdapter):
-    """Read service logs and deployments through Render's public API."""
+    """Interact with Render services, logs, and deployments through Render's v1 API."""
 
     def __init__(
         self,
@@ -113,13 +113,29 @@ class RenderAdapter(PlatformAdapter):
 
         return messages[:limit]
 
-    def rollback(self, service_id: str, deploy_id: str) -> dict[str, Any]:
-        """Reserve the recovery operation for the Recovery Agent owner."""
-        raise NotImplementedError("Render rollback is implemented by the Recovery Agent")
+    def rollback(
+        self,
+        service_id: str | None = None,
+        deploy_id: str = "",
+    ) -> dict[str, Any]:
+        """Roll back a Render service to a previous deployment."""
+        if not isinstance(deploy_id, str) or not deploy_id.strip():
+            raise ValueError("deploy_id must be a non-empty string")
+        resolved_service_id = self._resolve_service_id(service_id)
+        payload = self._post_json(
+            f"/services/{resolved_service_id}/rollback",
+            json_body={"deployId": deploy_id.strip()},
+        )
+        return dict(payload) if isinstance(payload, Mapping) else {"result": payload}
 
-    def restart(self, service_id: str) -> dict[str, Any]:
-        """Reserve the recovery operation for the Recovery Agent owner."""
-        raise NotImplementedError("Render restart is implemented by the Recovery Agent")
+    def restart(self, service_id: str | None = None) -> dict[str, Any]:
+        """Restart a Render service."""
+        resolved_service_id = self._resolve_service_id(service_id)
+        payload = self._post_json(
+            f"/services/{resolved_service_id}/restart",
+            allow_empty=True,
+        )
+        return dict(payload) if isinstance(payload, Mapping) else {"result": payload}
 
     def _resolve_service_id(self, service_id: str | None) -> str:
         resolved_service_id = service_id or self.service_id
@@ -143,10 +159,41 @@ class RenderAdapter(PlatformAdapter):
         path: str,
         params: Mapping[str, Any] | list[tuple[str, str | int]] | None = None,
     ) -> Any:
+        return self._request_json("GET", path, params=params)
+
+    def _post_json(
+        self,
+        path: str,
+        json_body: Mapping[str, Any] | None = None,
+        *,
+        allow_empty: bool = False,
+    ) -> Any:
+        return self._request_json("POST", path, json_body=json_body, allow_empty=allow_empty)
+
+    def _request_json(
+        self,
+        method: str,
+        path: str,
+        *,
+        params: Mapping[str, Any] | list[tuple[str, str | int]] | None = None,
+        json_body: Mapping[str, Any] | None = None,
+        allow_empty: bool = False,
+    ) -> Any:
         if not self.api_key:
             raise RenderConfigurationError("Render API key is not configured; set RENDER_API_KEY")
+        request_headers: dict[str, str] = {}
+        if "accept" not in self._client.headers:
+            request_headers["Accept"] = "application/json"
+        if "authorization" not in self._client.headers:
+            request_headers["Authorization"] = f"Bearer {self.api_key}"
         try:
-            response = self._client.get(f"{self.base_url}{path}", params=params)
+            response = self._client.request(
+                method,
+                f"{self.base_url}{path}",
+                params=params,
+                json=json_body,
+                headers=request_headers or None,
+            )
             response.raise_for_status()
         except httpx.HTTPStatusError as exc:
             detail = exc.response.text[:500]
@@ -155,6 +202,9 @@ class RenderAdapter(PlatformAdapter):
             ) from exc
         except httpx.HTTPError as exc:
             raise RenderClientError(f"Render request failed: {exc}") from exc
+
+        if allow_empty and not response.content.strip():
+            return {"status": "accepted"}
 
         try:
             return response.json()

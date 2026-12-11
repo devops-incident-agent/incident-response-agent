@@ -39,9 +39,10 @@ This project models that process as a workflow with a shared incident record. Ea
 | Prometheus | Implemented for local use | Scrapes the shop and evaluates error-rate and latency alerts. |
 | Traffic and fault scripts | Implemented | Generate repeatable requests and start the shop in a selected fault mode. |
 | Monitoring Agent | Implemented as a single check | Reads the current error rate and returns an incident update when it exceeds the threshold. |
-| GitHub and Render integrations | Read-only integration implemented | Supply recent commits, changed files, logs, and deployment information. |
+| GitHub and Render integrations | Implemented | Supply recent commits, changed files, logs, deployments, and Render rollback/restart operations. |
 | Log Analysis Agent | Implemented as an evidence collector | Combines Render logs, deployment history, and GitHub changes into the shared incident state. |
-| Root Cause, Recovery, and Verification agents | Planned | Diagnose, recover, and verify through the shared workflow. |
+| Recovery Agent | Implemented with approval gate | Proposes `rollback`, `restart`, or `none`, pauses for human approval, and applies approved Render actions. |
+| Root Cause and Verification agents | Implemented / Planned | Root Cause diagnoses incidents; Verification and Docker counterfactual testing (P3) are planned. |
 | LangGraph orchestration, incident API, and persistence | Planned | Connect the agents, expose workflow operations, and store incident records. |
 | Streamlit dashboard and incident reports | Planned | Show incident status and recovery outcomes. |
 | Hosted demo shop | Pending | Deploy the shop on Render and verify that Prometheus can scrape the hosted endpoint. |
@@ -102,8 +103,8 @@ incident-response-agent/
 │   ├── agents/
 │   │   ├── monitoring.py            # Implemented error-rate decision
 │   │   ├── log_analysis.py          # Implemented evidence collector
-│   │   ├── root_cause.py            # Planned agent
-│   │   ├── recovery.py              # Planned agent
+│   │   ├── root_cause.py            # Implemented root cause diagnosis
+│   │   ├── recovery.py              # Implemented approval-gated recovery
 │   │   └── verification.py          # Planned agent
 │   ├── api/                         # Workflow API scaffold
 │   ├── db/                          # Persistence scaffold
@@ -308,6 +309,16 @@ histogram_quantile(
 
 In this example, `0.12` means 12% of measured requests returned a server error. `detected_at` is recorded in UTC. The shared contract also defines fields for logs, commits, root-cause evidence, approvals, recovery results, verification, and resolution timestamps. The local monitoring call returns the update in memory. MongoDB persistence is planned.
 
+## Recovery behavior
+
+The Recovery Agent (`agent_system/agents/recovery.py`) reads the Root Cause diagnosis from `IncidentState` and runs three explicit stages:
+
+1. **Recommend (`propose_recovery`):** Maps `failure_type` (`bad_deployment`, `code_bug`, `resource_exhaustion`, `dependency_failure`, `configuration`, `unknown`), `confidence`, `suspect_commit`, and fallback `root_cause` text to `proposed_action` (`rollback`, `restart`, or `none`). Missing, inconclusive, or low-confidence (`< 0.5`) diagnoses safely resolve to `none` with no Render side effects.
+2. **Approve (`approval_gate`):** Never defaults `approved` to `True`. When `proposed_action` is `rollback` or `restart` and `approved` is `None`, it pauses via LangGraph `interrupt()` until resumed with an explicit boolean (`Command(resume=True)` or `Command(resume=False)`), recording `approved_at` in UTC ISO-8601 format only when granted.
+3. **Execute (`execute_recovery`):** Runs only when `is_action_approved(state)` is `True`. Calls `RenderAdapter.rollback(service_id, deploy_id)` (selecting the latest non-failed prior deploy unless explicitly provided) or `RenderAdapter.restart(service_id)` and records the outcome or error honestly in `action_result`.
+
+> **Limitations:** Triggering a rollback through the Render API does not disable automatic deploys on Render; follow up with a code revert/fix if autodeploy is enabled. Docker-based counterfactual testing is scoped as a separate P3 milestone.
+
 ## Render deployment
 
 The repository currently targets the local shop. When the hosted demo is ready, create a **Web Service** in [Render](https://dashboard.render.com/) using this repository.
@@ -338,7 +349,7 @@ Confirm that [Prometheus Targets](http://localhost:9090/targets) shows the Rende
 |---|---|
 | `FAULT_MODE` | Demo shop behavior. Accepts `none`, `errors`, or `slow`. |
 | `PROMETHEUS_URL` | Base URL read by the Monitoring Agent. Defaults to `http://localhost:9090`. |
-| `RENDER_API_KEY`, `RENDER_SERVICE_ID`, `RENDER_OWNER_ID` | Read-only Render integration. The owner ID can be omitted when the service lookup returns it. |
+| `RENDER_API_KEY`, `RENDER_SERVICE_ID`, `RENDER_OWNER_ID` | Render integration for logs, deployments, rollback, and restart. The owner ID can be omitted when the service lookup returns it. |
 | `GITHUB_TOKEN`, `GITHUB_REPOSITORY` | Read-only GitHub integration. A token is optional for public repositories and recommended for higher rate limits. |
 | `GITHUB_OWNER`, `GITHUB_REPO`, `GITHUB_WEBHOOK_SECRET` | Alternative GitHub repository configuration and planned webhook handling |
 | `MONGODB_URI`, `MONGODB_DB` | Planned incident storage |
@@ -363,10 +374,11 @@ ruff check .
 python -m pytest -q
 ```
 
-Run the Monitoring Agent unit tests independently:
+Run the Monitoring or Recovery unit tests independently (all mocked, no Docker, Prometheus, or live Render calls required):
 
 ```bash
 python -m pytest -q tests/test_monitoring.py
+python -m pytest -q tests/test_recovery.py tests/test_render.py
 ```
 
 The monitoring tests use mocked error rates. You can run them without Docker or a live Prometheus server. To check the Bash script’s syntax on Windows, use **Git Bash**:

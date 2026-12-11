@@ -1,0 +1,57 @@
+VERIFICATION AGENT AND DASHBOARD - WORK SUMMARY
+Project: Autonomous DevOps Incident Response Agent
+Owner: Ahsan Imran (GitHub issue #5)
+
+1. ROLE IN THE SYSTEM
+The system is a LangGraph workflow of five agents that share one state
+(IncidentState): Monitoring -> Log Analysis -> Root Cause -> Recovery ->
+Verification. My agent runs last. After Recovery has tried to fix the problem,
+it checks whether the service is healthy again.
+
+2. VERIFICATION AGENT
+File: agent_system/agents/verification.py
+Main function: verification(state)   (alias: verify(state))
+
+How it works:
+- Reads the current HTTP 5xx error rate from Prometheus using get_error_rate().
+- The service counts as healthy when the rate is a real number and is
+  <= 0.05. This is the same ERROR_RATE_THRESHOLD that the Monitoring Agent
+  uses (imported from monitoring.py, so there is one source of truth).
+- It checks up to 4 times, waiting 15 seconds between checks (one Prometheus
+  scrape interval). The error rate is measured over a rolling one-minute
+  window, so errors from before the fix can still be in the window right
+  after recovery.
+- A missing reading (None) or a Prometheus failure is NOT treated as healthy.
+  If we cannot measure the service, we do not claim it is fixed.
+
+What it writes to the state (only the keys it changes):
+- Healthy:  verified = True,  status = "resolved", resolved_at = UTC time
+- Otherwise: verified = False, status = "failed"
+Status values follow the allowed list in state.py.
+
+3. TESTS
+File: tests/test_verification.py
+Prometheus is replaced with fake readings (monkeypatch), so no live server is
+needed. The tests cover: healthy rates (including exactly 0.05), high or missing
+rates, Prometheus being down, and recovery on a later check.
+
+4. STREAMLIT DASHBOARD
+Files: dashboard/app.py and dashboard/incident_data.py
+- incident_data.py loads incidents and does the calculations: time to resolve,
+  counts by status, and table rows. It contains no Streamlit code, so it can
+  be tested.
+- app.py draws the page: summary numbers (total, active, resolved, failed,
+  average time to resolve), a table of all incidents, and a detail view with
+  detection, root cause, recovery, and verification results.
+- Tests: tests/test_dashboard_data.py
+- Current limitation: it shows sample data. When the real data source (FastAPI
+  or MongoDB) is ready, only the load_incidents() function needs to change.
+
+5. TEAM RULES FOLLOWED
+- Work done on separate branches (feat/5-...), never directly on main.
+- state.py was not changed.
+- ruff and pytest are run before pushing; PRs use "Part of #5".
+
+6. NEXT STEP
+Incident report: a function that turns the final IncidentState into a readable
+summary (what happened, root cause, recovery action, verification result).

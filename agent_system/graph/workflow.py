@@ -33,6 +33,7 @@ def scrape_target() -> str | None:
         t for t in response.json()["data"]["activeTargets"]
         if t["labels"].get("job") == "demo_app"
     ]
+
     if len(targets) == 1 and targets[0]["health"] == "up":
         return targets[0]["scrapeUrl"]
     return None
@@ -42,10 +43,12 @@ def render_adapter(target: str) -> RenderAdapter | None:
     """Bind provider operations to the application that emitted the metrics."""
     if os.getenv("INCIDENT_PROVIDER", "manual") != "render":
         return None
+    
     adapter = RenderAdapter()
     try:
         if not adapter.service_id:
             raise ValueError("RENDER_SERVICE_ID is required")
+        
         deployed_url = adapter.get_service_url(adapter.service_id)
         monitored = urlsplit(target)
         deployed = urlsplit(deployed_url)
@@ -58,12 +61,36 @@ def render_adapter(target: str) -> RenderAdapter | None:
 
 
 def investigate(state: IncidentState) -> IncidentState:
+    print("API working directory:", os.getcwd())
+    print("Log file absolute path:", Path(os.getenv("INCIDENT_LOG_FILE", "")).resolve())
+    
     logs = []
     path = os.getenv("INCIDENT_LOG_FILE")
+
     if path:
         with Path(path).open("rb") as source:
-            source.seek(max(0, source.seek(0, 2) - 64_000))
-            logs = source.read(64_000).decode(errors="replace").splitlines()[-200:]
+            # Check encoding using the beginning of the file.
+            source.seek(0)
+            bom = source.read(2)
+
+            # Find the last 64 KB.
+            source.seek(0, 2)
+            file_size = source.tell()
+            start = max(2, file_size - 64_000)
+
+            # Keep UTF-16 reads aligned to two-byte characters.
+            if bom == b"\xff\xfe" and (start - 2) % 2:
+                start += 1
+
+            source.seek(start)
+            raw_logs = source.read(64_000)
+
+            if bom == b"\xff\xfe":
+                decoded_logs = raw_logs.decode("utf-16-le", errors="replace")
+            else:
+                decoded_logs = raw_logs.decode("utf-8", errors="replace")
+
+            logs = decoded_logs.splitlines()[-200:]
 
     with GitHubClient() as github:
         configured_github = github if github.owner and github.repo else None
@@ -104,49 +131,107 @@ builder.add_edge("propose", END)
 investigation_graph = builder.compile()
 
 
+def run_investigation(store, incident):
+    incident_id = incident["incident_id"]
+
+    store.update(
+        incident_id,
+        {"investigation_status": "running"}
+    )
+
+    try:
+        result = {}
+
+        for step in investigation_graph.stream(
+            incident, 
+            stream_mode="updates"
+        ):
+            for update in step.values():
+                if update:
+                    result.update(update)
+                    store.update(incident_id, update)
+
+        if result.get("proposed_action") in {"restart", "rollback"}:
+            if os.getenv("INCIDENT_PROVIDER", "manual") == "render":
+                result.update(status="awaiting_approval", approved=None)
+            else:
+                result["action_result"] = (
+                    "Apply recovery on the monitored service. "
+                    "Prometheus will verify it."
+                )
+
+        store.update(
+            incident_id,
+            {
+                **result,
+                "investigation_status": "completed"
+            }
+        )
+
+    except Exception:
+        logger.exception("Incident investigation failed")
+        store.update(
+            incident_id,
+            {
+                "stage_note": "Investigation failed. See the Incident API logs.",
+                "investigation_status": "failed"
+            }
+        )
+
 def scan(store):
     """Check one live scrape target and persist any incident update."""
     target = scrape_target()
+
     if not target:
         return
+    
     active = store.active_incident(target)
+
     if active:
         if active["status"] == "awaiting_approval":
             return
         if active.get("recovery_started"):
             return
+
+        investigation_failed = (
+            active.get("investigation_status") == "failed"
+            or (
+                active.get("investigation_status") is None
+                and active.get("stage_note") == "Investigation failed. See the Incident API logs."
+            )
+        )
+
+        if investigation_failed:
+            run_investigation(store, active)
+            return
+        
         completed_recovery = active.get("approved") is True and active["status"] == "open"
+
         result = verification(active) if completed_recovery else verification(active, attempts=1)
+
         if result["verified"] or completed_recovery:
             store.update(active["incident_id"], {**result, "active": not result["verified"]})
+            
         return
 
     detected = monitor({})
+
     if not detected:
         return
-    incident = {**detected, "scrape_url": target, "active": True}
-    incident_id = incident["incident_id"]
+    
+    incident = {
+        **detected, 
+        "scrape_url": target, 
+        "active": True,
+        "investigation_status": "pending"
+    }
+
     try:
         store.create(incident)
     except DuplicateKeyError:
         return
 
-    try:
-        result = {}
-        for step in investigation_graph.stream(incident, stream_mode="updates"):
-            for update in step.values():
-                if update:
-                    result.update(update)
-                    store.update(incident_id, update)
-        if result.get("proposed_action") in {"restart", "rollback"}:
-            if os.getenv("INCIDENT_PROVIDER", "manual") == "render":
-                result.update(status="awaiting_approval", approved=None)
-            else:
-                result["action_result"] = "Apply recovery on the monitored service. Prometheus will verify it."
-        store.update(incident_id, result)
-    except Exception:
-        logger.exception("Incident investigation failed")
-        store.update(incident_id, {"stage_note": "Investigation failed. See the Incident API logs."})
+    run_investigation(store, incident)
 
 
 def decide(store, incident_id: str, approved: bool):

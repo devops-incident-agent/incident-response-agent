@@ -7,6 +7,8 @@ class IncidentState(TypedDict, total=False):
     severity: Literal["low", "medium", "high", "critical"]
     metrics: dict
     status: Literal["open", "awaiting_approval", "resolved", "failed"]
+    scrape_url: str
+    stage_note: str
     detected_at: str  # ISO time
 
     # Log Analysis Agent
@@ -18,6 +20,7 @@ class IncidentState(TypedDict, total=False):
     # Root Cause Agent
     root_cause: str
     evidence: list[str]
+    demo_fault_mode: Literal["errors"]
     failure_type: Literal[
         "bad_deployment",
         "code_bug",

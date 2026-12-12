@@ -1,9 +1,11 @@
 """Streamlit dashboard for the Incident Response Agent."""
 
+import httpx
 import streamlit as st
 from incident_data import (
     format_duration,
     load_incidents,
+    record_decision,
     summarize,
     time_to_resolve,
     to_rows,
@@ -15,9 +17,13 @@ st.title("Incident Response Dashboard")
 with st.sidebar:
     st.header("Controls")
     st.button("Refresh data")  # any click re-runs the script, which reloads the data
-    st.caption("Currently showing sample data.")
+    st.caption("Live incidents from the Incident Response API.")
 
-incidents = load_incidents()
+try:
+    incidents = load_incidents()
+except httpx.HTTPError as error:
+    st.error(f"Could not load live incidents. Check the Incident Response API. {error}")
+    st.stop()
 if not incidents:
     st.info("No incidents recorded yet.")
     st.stop()
@@ -50,11 +56,26 @@ status = incident.get("status")
 if status == "resolved" and incident.get("verified"):
     st.success("Resolved and verified: the error rate is back to normal.")
 elif status == "failed":
-    st.error("Verification failed: the problem is still present.")
+    st.error("Verification did not confirm recovery.")
 elif status == "awaiting_approval":
     st.warning("Waiting for a human to approve the recovery action.")
 else:
     st.info("This incident is open and being handled.")
+
+if incident.get("stage_note"):
+    st.warning(incident["stage_note"])
+
+if status == "awaiting_approval":
+    approve, reject = st.columns(2)
+    approved = approve.button("Approve recovery")
+    rejected = reject.button("Reject recovery")
+    if approved or rejected:
+        try:
+            record_decision(incident["incident_id"], approved)
+        except httpx.HTTPError as error:
+            st.error(f"Could not submit the recovery decision. {error}")
+        else:
+            st.rerun()
 
 left, right = st.columns(2)
 
@@ -80,7 +101,9 @@ with right:
     st.markdown("#### Recovery")
     st.write(f"**Proposed action:** {incident.get('proposed_action', '—')}")
     approved = incident.get("approved")
-    approval_text = {True: "Approved", False: "Rejected"}.get(approved, "Pending")
+    approval_text = {True: "Approved", False: "Rejected"}.get(approved)
+    if approval_text is None:
+        approval_text = "Pending" if status == "awaiting_approval" else "Not required"
     st.write(f"**Approval:** {approval_text}")
     st.write(f"**Result:** {incident.get('action_result', '—')}")
 

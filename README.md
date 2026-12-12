@@ -4,10 +4,33 @@ An academic team project that demonstrates how an incident response system can d
 
 The project uses a small FastAPI demo shop to generate realistic HTTP traffic and reproduce checkout errors or slow responses. Prometheus collects the shop’s metrics. The Monitoring Agent reads those metrics and can open an incident when the HTTP server-error rate exceeds 5%.
 
-> **Current status:** The demo shop, local Prometheus configuration, traffic and fault scripts, and Monitoring Agent are implemented. The hosted Render deployment and the integrated five-agent workflow are pending.
+> **Current status:** All five agent modules are on `main`. The demo shop is hosted on Azure App Service, and the checked-in Prometheus configuration scrapes it over HTTPS. Streamlit reads real incident records through the local API. MongoDB persists those records, and the workflow runs live monitoring, investigation, and verification.
+
+## Run the live workflow
+
+Start the services and run the API and dashboard in separate terminals from the repository root. Each Python terminal should use the same activated virtual environment.
+
+```bash
+python -m pip install -r requirements.txt
+docker compose up -d prometheus mongodb
+python -m uvicorn agent_system.api.main:app --host 127.0.0.1 --port 8765
+```
+
+In another terminal:
+
+```bash
+python -m streamlit run dashboard/app.py --server.address 127.0.0.1
+```
+
+Open [Streamlit](http://127.0.0.1:8501) and [Prometheus Targets](http://127.0.0.1:9090/targets). Streamlit starts with an empty list on a fresh database. The API polls the one healthy `demo_app` target every 15 seconds between checks, saves a real incident when the measured error rate exceeds 5%, and runs evidence collection and diagnosis. Click **Refresh data** to see persisted updates. MongoDB keeps incidents in the Compose volume across service restarts.
+
+For a reproducible local run, follow [Local fault demo](#local-fault-demo). Keep the API running, generate traffic in `errors` mode, and refresh Streamlit. Restart the shop with `FAULT_MODE=none` and continue generating healthy traffic across several scrapes. The Verification Agent resolves the active incident once Prometheus reports an acceptable error rate. To collect actual local logs, start Uvicorn through `2>&1 | tee /tmp/incident-demo.log` in Bash and set `INCIDENT_LOG_FILE=/tmp/incident-demo.log` for the API process. On Windows, use a path both Git Bash and Python can resolve.
+
+Create a local `.env` from `.env.example` for provider configuration. Set `GITHUB_REPOSITORY` for commit evidence and `GROQ_API_KEY` for live diagnosis. The default provider mode is `manual`. For the Azure demo, apply recovery in Azure, then keep traffic running so verification can measure the outcome. Azure log retrieval and recovery operations are still pending. A Render test service can use approval-gated recovery by setting `INCIDENT_PROVIDER=render` and its Render credentials. Its public hostname must match the Prometheus target. Use one API worker and keep the API, dashboard, and development MongoDB on loopback. Add operator authentication and secure database access before hosting these services.
 
 ## Contents
 
+- [Run the live workflow](#run-the-live-workflow)
 - [The problem](#the-problem)
 - [Project status](#project-status)
 - [How the system works](#how-the-system-works)
@@ -15,10 +38,11 @@ The project uses a small FastAPI demo shop to generate realistic HTTP traffic an
 - [Technology stack](#technology-stack)
 - [Repository structure](#repository-structure)
 - [Quick start](#quick-start)
-- [Local demo walkthrough](#local-demo-walkthrough)
+- [Local fault demo](#local-fault-demo)
+- [Streamlit dashboard](#streamlit-dashboard)
 - [Monitoring behavior](#monitoring-behavior)
 - [Incident state](#incident-state)
-- [Render deployment](#render-deployment)
+- [Azure deployment and provider integrations](#azure-deployment-and-provider-integrations)
 - [Configuration](#configuration)
 - [Testing and troubleshooting](#testing-and-troubleshooting)
 - [Contributing](#contributing)
@@ -42,14 +66,15 @@ This project models that process as a workflow with a shared incident record. Ea
 | GitHub and Render integrations | Implemented | Supply recent commits, changed files, logs, deployments, and Render rollback/restart operations. |
 | Log Analysis Agent | Implemented as an evidence collector | Combines Render logs, deployment history, and GitHub changes into the shared incident state. |
 | Recovery Agent | Implemented with approval gate | Proposes `rollback`, `restart`, or `none`, pauses for human approval, and applies approved Render actions. |
-| Root Cause and Verification agents | Implemented / Planned | Root Cause diagnoses incidents; Verification and Docker counterfactual testing (P3) are planned. |
-| LangGraph orchestration, incident API, and persistence | Planned | Connect the agents, expose workflow operations, and store incident records. |
-| Streamlit dashboard and incident reports | Planned | Show incident status and recovery outcomes. |
-| Hosted demo shop | Pending | Deploy the shop on Render and verify that Prometheus can scrape the hosted endpoint. |
+| Root Cause Agent | Implemented | Uses Groq to diagnose incidents from logs, commits, and deployment evidence. |
+| Verification Agent | Implemented | Rechecks Prometheus after recovery and returns a resolved or failed status. |
+| LangGraph orchestration, incident API, and persistence | Implemented for local use | Runs investigation stages and stores incidents and approval state. |
+| Streamlit dashboard | Available with live incidents | Lists incidents and displays diagnosis, approval status, recovery results, verification, and time to resolve. |
+| Hosted demo shop | Deployed on Azure | Exposes the public endpoints used by the default Prometheus configuration. |
 
 ## How the system works
 
-### Local demo available today
+### Monitoring path available today
 
 ```mermaid
 flowchart LR
@@ -60,7 +85,7 @@ flowchart LR
     M -->|Returns incident fields above 5 percent| I[Incident state update]
 ```
 
-### Planned incident lifecycle
+### Incident lifecycle and integration status
 
 1. **Detect.** The Monitoring Agent identifies an elevated error rate and creates an incident with the observed metric.
 2. **Investigate.** The Log Analysis Agent collects logs, deployment metadata, and relevant GitHub changes, then summarizes the evidence.
@@ -68,7 +93,7 @@ flowchart LR
 4. **Recover.** The Recovery Agent proposes an operation such as a rollback or restart, requests approval where required, and records the result.
 5. **Verify.** The Verification Agent checks whether the original problem is still present and records the outcome for the incident report.
 
-The current Monitoring Agent runs one check per invocation. Continuous agent execution, automatic handoff, and recovery operations depend on the planned workflow integration.
+The current Monitoring Agent runs one check per invocation. The API schedules checks and coordinates agent execution. The existing recovery adapter operates on Render services.
 
 ## Team responsibilities
 
@@ -90,8 +115,12 @@ The current Monitoring Agent runs one check per invocation. Continuous agent exe
 | HTTPX | Calls the Prometheus HTTP query API |
 | Docker Compose | Runs Prometheus locally |
 | Ruff, pytest, and GitHub Actions | Linting, automated tests, and CI |
-| LangGraph, MongoDB, and Streamlit | Planned workflow orchestration, persistence, and dashboard |
-| Render and GitHub | Planned hosted demo, operational evidence, and repository history |
+| LangGraph | Investigation orchestration and recovery approval support |
+| MongoDB | Incident persistence |
+| Streamlit | Dashboard with live incident records |
+| LangChain and Groq | Structured root-cause diagnosis |
+| Azure App Service | Hosts the demo shop |
+| Render and GitHub | Render logs, deployments, and recovery operations, plus GitHub commit evidence |
 
 ## Repository structure
 
@@ -105,9 +134,9 @@ incident-response-agent/
 │   │   ├── log_analysis.py          # Implemented evidence collector
 │   │   ├── root_cause.py            # Implemented root cause diagnosis
 │   │   ├── recovery.py              # Implemented approval-gated recovery
-│   │   └── verification.py          # Planned agent
-│   ├── api/                         # Workflow API scaffold
-│   ├── db/                          # Persistence scaffold
+│   │   └── verification.py          # Post-recovery metric checks
+│   ├── api/                         # Live incident and approval endpoints
+│   ├── db/                          # MongoDB incident storage
 │   ├── graph/
 │   │   └── state.py                 # Shared IncidentState contract
 │   └── integrations/
@@ -122,8 +151,8 @@ incident-response-agent/
 ├── scripts/
 │   ├── generate_traffic.py          # Generates product and checkout requests
 │   └── run_demo_fault.sh            # Starts the local shop in a selected mode
-├── tests/                           # Demo shop, Monitoring Agent, and smoke tests
-├── dashboard/                       # Streamlit dashboard scaffold
+├── tests/                           # Agent, integration, dashboard, and demo shop tests
+├── dashboard/                       # Streamlit dashboard and live incident client
 ├── docs/                            # Documentation directory
 ├── eval/                            # Evaluation scaffold
 ├── .env.example                     # Environment variable template
@@ -166,51 +195,62 @@ python -m pip install -r requirements.txt
 
 Local monitoring works with the default Prometheus URL and requires no API keys.
 
-### 2. Start the demo shop
+### 2. Run the Azure monitoring demo
 
-In **Terminal 1**, start Uvicorn and leave it running. From PowerShell:
-
-```powershell
-$env:FAULT_MODE = 'none'
-python -m uvicorn demo_app.main:app --host 0.0.0.0 --port 8000
-```
-
-From Git Bash, macOS, or Linux:
-
-```bash
-FAULT_MODE=none python -m uvicorn demo_app.main:app --host 0.0.0.0 --port 8000
-```
-
-The local Prometheus container reaches the app through `host.docker.internal`. The commands above listen on `0.0.0.0` so Docker Desktop can reach the app. The fault script uses `127.0.0.1` for standalone traffic tests.
-
-| Endpoint | Purpose |
-|---|---|
-| [`GET /health`](http://127.0.0.1:8000/health) | Returns the shop status and current fault mode |
-| [`GET /products`](http://127.0.0.1:8000/products) | Returns the demo product catalog |
-| `GET /products/{product_id}` | Returns an individual product when found |
-| `POST /checkout` | Accepts an order such as `{"items":[1]}` and simulates checkout |
-| [`GET /metrics/`](http://127.0.0.1:8000/metrics/) | Exposes Prometheus metrics |
-| [`GET /docs`](http://127.0.0.1:8000/docs) | Opens FastAPI’s interactive API documentation |
-
-### 3. Start Prometheus
-
-In **Terminal 2**, with the Docker engine running:
+Start Docker Desktop or Docker Engine, then run:
 
 ```bash
 docker compose up -d
 docker compose ps
 ```
 
-Open [Prometheus Targets](http://localhost:9090/targets) and check for `demo_app (1/1 up)`. That means the latest request to the shop’s metrics endpoint succeeded.
+Open [Prometheus Targets](http://localhost:9090/targets). The `demo_app` endpoint should show the Azure hostname over HTTPS and a state of **UP**. The [hosted health endpoint](https://incident-demo-shop-asad-b5guhxb6fbc6ftc3.centralindia-01.azurewebsites.net/health) should return `status: ok` and `fault_mode: none`.
 
-The checked-in configuration uses `host.docker.internal`, which Docker Desktop supplies. On native Linux Docker Engine, you may need to add the following under `services.prometheus` in your local Compose configuration:
+Open the [hosted product catalog](https://incident-demo-shop-asad-b5guhxb6fbc6ftc3.centralindia-01.azurewebsites.net/products) a few times across two or three 15-second scrape intervals. While that traffic is recent, run this one-time monitoring check:
 
-```yaml
-extra_hosts:
-  - "host.docker.internal:host-gateway"
+```bash
+python -c "from agent_system.agents.monitoring import monitor; print(monitor({}))"
 ```
 
-## Local demo walkthrough
+Healthy traffic should produce `{}`. This also happens if Prometheus has insufficient data. To distinguish the two, print the rate directly:
+
+```bash
+python -c "from agent_system.integrations.prometheus_client import get_error_rate; print(get_error_rate())"
+```
+
+Expect `0.0` with healthy traffic and enough samples. If the rate is `None`, generate traffic across more scrape intervals and retry.
+
+## Local fault demo
+
+Run faults on your laptop to keep the shared Azure shop healthy. In [`prometheus/prometheus.yml`](prometheus/prometheus.yml), temporarily set the `demo_app` job to `scheme: http` and target `host.docker.internal:8000`. Keep `metrics_path: /metrics/`. On native Linux Docker Engine, add an `extra_hosts` entry for `host.docker.internal:host-gateway` under the `prometheus` service if the hostname does not resolve.
+
+Start Uvicorn in a separate terminal using Git Bash, macOS, or Linux:
+
+```bash
+FAULT_MODE=none python -m uvicorn demo_app.main:app --host 0.0.0.0 --port 8000
+```
+
+In PowerShell:
+
+```powershell
+$env:FAULT_MODE = 'none'
+python -m uvicorn demo_app.main:app --host 0.0.0.0 --port 8000
+```
+
+Apply the local scrape configuration and check that the local target is **UP**.
+
+```bash
+docker compose up -d --force-recreate prometheus
+```
+
+| Endpoint | Purpose |
+|---|---|
+| `GET /health` | Returns the current fault mode |
+| `GET /products` | Returns the demo catalog |
+| `GET /products/{product_id}` | Returns one product |
+| `POST /checkout` | Simulates an order such as `{"items":[1]}` |
+| `GET /metrics/` | Exposes the Prometheus metrics |
+| `GET /docs` | Opens the FastAPI documentation |
 
 ### 1. Establish a healthy baseline
 
@@ -246,7 +286,7 @@ Product and checkout requests should take about two seconds longer. The PR5 Moni
 
 ### 4. Restore normal operation
 
-Restart the shop with `FAULT_MODE=none`, or stop it with `Ctrl+C` when you’re finished. To stop the local Prometheus container:
+Stop Uvicorn or restart it with `FAULT_MODE=none`. Restore the Azure hostname and `scheme: https` in the Prometheus configuration. Recreate the Prometheus container if you want to resume hosted monitoring. To stop Prometheus:
 
 ```bash
 docker compose down
@@ -257,6 +297,16 @@ For standalone traffic testing in Git Bash, the convenience script accepts all t
 ```bash
 bash scripts/run_demo_fault.sh errors
 ```
+
+## Streamlit dashboard
+
+Run the dashboard in a separate terminal with your virtual environment active:
+
+```bash
+python -m streamlit run dashboard/app.py
+```
+
+Open [http://localhost:8501](http://localhost:8501). The dashboard reads incidents from the API, shows detection, diagnosis, recovery, and verification details, and calculates time to resolve. Approve or reject a pending Render recovery from the incident detail view.
 
 ## Monitoring behavior
 
@@ -307,7 +357,7 @@ histogram_quantile(
 }
 ```
 
-In this example, `0.12` means 12% of measured requests returned a server error. `detected_at` is recorded in UTC. The shared contract also defines fields for logs, commits, root-cause evidence, approvals, recovery results, verification, and resolution timestamps. The local monitoring call returns the update in memory. MongoDB persistence is planned.
+In this example, `0.12` means 12% of measured requests returned a server error. `detected_at` is recorded in UTC. The shared contract also defines fields for logs, commits, root-cause evidence, approvals, recovery results, verification, and resolution timestamps. The standalone monitoring call returns the update in memory. The live API persists incidents to MongoDB.
 
 ## Recovery behavior
 
@@ -319,27 +369,21 @@ The Recovery Agent (`agent_system/agents/recovery.py`) reads the Root Cause diag
 
 > **Limitations:** Triggering a rollback through the Render API does not disable automatic deploys on Render; follow up with a code revert/fix if autodeploy is enabled. Docker-based counterfactual testing is scoped as a separate P3 milestone.
 
-## Render deployment
+The Verification Agent retries the Prometheus error-rate check up to four times by default, waiting 15 seconds between attempts. A usable rate at or below 5% sets `verified: true`, `status: resolved`, and `resolved_at`. If the attempts finish without a healthy reading, it sets `verified: false` and `status: failed`. Routing a failed verification back to recovery requires the shared workflow.
 
-The repository currently targets the local shop. When the hosted demo is ready, create a **Web Service** in [Render](https://dashboard.render.com/) using this repository.
+## Azure deployment and provider integrations
 
-| Render setting | Value |
-|---|---|
-| Branch | `main` |
-| Runtime | Python |
-| Root Directory | `demo_app` |
-| Build Command | `pip install -r requirements.txt` |
-| Start Command | `uvicorn main:app --host 0.0.0.0 --port $PORT` |
-| Environment variable | `FAULT_MODE=none` |
-| Health Check Path | `/health` |
+The demo shop runs on **Azure App Service for Linux** with Python 3.11. The checked-in Prometheus configuration targets that service over HTTPS. Docker Compose runs Prometheus locally on port 9090. The shop was deployed as a Python ZIP package.
 
-Once the service is live, visit `/health`, `/products`, and `/metrics/` on the Render URL. For the hosted scrape check, set `scheme: https` in the `demo_app` job in `prometheus/prometheus.yml` and replace `host.docker.internal:8000` with the hostname Render provides. Keep `metrics_path: /metrics/`.
+To reproduce the deployment, package the contents of `demo_app/` so `main.py` and `requirements.txt` are at the ZIP root. Set `SCM_DO_BUILD_DURING_DEPLOYMENT=true`, set `FAULT_MODE=none`, and configure the App Service startup command:
 
 ```bash
-docker compose up -d --force-recreate prometheus
+python -m uvicorn main:app --host 0.0.0.0 --port 8000
 ```
 
-Confirm that [Prometheus Targets](http://localhost:9090/targets) shows the Render hostname and that the target is **UP**. At this stage, Render hosts the demo shop and Prometheus can continue running locally.
+After deploying, check `/health`, `/products`, and `/metrics/` on the Azure default domain. For another deployment, set its hostname in the Prometheus target, keep `scheme: https`, and recreate Prometheus.
+
+The current platform adapter uses Render APIs for logs, deployment history, restarts, and rollbacks. A full live incident demo on the Azure shop needs Azure implementations of those operations. A demo using the existing Render adapter needs a Render test service that Prometheus also monitors, so that monitoring, investigation, and recovery all refer to the same application.
 
 ## Configuration
 
@@ -352,8 +396,11 @@ Confirm that [Prometheus Targets](http://localhost:9090/targets) shows the Rende
 | `RENDER_API_KEY`, `RENDER_SERVICE_ID`, `RENDER_OWNER_ID` | Render integration for logs, deployments, rollback, and restart. The owner ID can be omitted when the service lookup returns it. |
 | `GITHUB_TOKEN`, `GITHUB_REPOSITORY` | Read-only GitHub integration. A token is optional for public repositories and recommended for higher rate limits. |
 | `GITHUB_OWNER`, `GITHUB_REPO`, `GITHUB_WEBHOOK_SECRET` | Alternative GitHub repository configuration and planned webhook handling |
-| `MONGODB_URI`, `MONGODB_DB` | Planned incident storage |
-| `OPENAI_API_KEY`, `LANGSMITH_TRACING`, `LANGSMITH_API_KEY`, `LANGSMITH_PROJECT` | Planned model integration, tracing, and evaluation |
+| `MONGODB_URI`, `MONGODB_DB` | Incident storage |
+| `INCIDENT_API_URL` | Dashboard API URL. Defaults to `http://127.0.0.1:8765`. |
+| `INCIDENT_PROVIDER`, `INCIDENT_LOG_FILE` | Optional recovery provider and path to captured application logs |
+| `GROQ_API_KEY` | Required for live Root Cause Agent model calls |
+| `OPENAI_API_KEY`, `LANGSMITH_TRACING`, `LANGSMITH_API_KEY`, `LANGSMITH_PROJECT` | Template settings for model integration, tracing, and evaluation |
 
 The current Prometheus client reads `PROMETHEUS_URL` from the process environment. To override it, set the variable in the terminal that runs the agent.
 
@@ -408,12 +455,10 @@ Avoid direct pushes to `main`. Coordinate changes to shared contracts such as `I
 
 ## Roadmap
 
-- Deploy the demo shop on Render and verify hosted metric collection.
-- Connect the Monitoring Agent to the LangGraph workflow and verify the Log Analysis handoff.
-- Fetch and correlate Render deployment evidence and GitHub changes.
-- Implement approval-gated recovery and verify service health after recovery.
-- Persist incidents in MongoDB and display outcomes in Streamlit.
-- Add agent evaluations and Docker-based recovery testing.
+- Add hosted operator authentication and operational history for incident decisions.
+- Align monitoring, logs, and recovery on one hosted service for an end-to-end demo.
+- Add Azure log retrieval and recovery support.
+- Route failed verification to the agreed recovery policy and add agent evaluations and Docker-based recovery testing.
 
 ## License
 

@@ -92,6 +92,9 @@ def explain_recovery_decision(state: IncidentState | Mapping[str, Any]) -> tuple
     if not isinstance(state, Mapping):
         return "none", "Incident state must be a mapping."
 
+    if state.get("demo_fault_mode") == "errors":
+        return "none", "Restart the local demo shop with FAULT_MODE=none, then send healthy traffic."
+
     raw_root_cause = state.get("root_cause")
     if not isinstance(raw_root_cause, str) or not raw_root_cause.strip():
         return "none", "Root cause is missing or empty."

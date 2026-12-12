@@ -164,3 +164,30 @@ def test_root_cause(monkeypatch):
 
 if __name__ == "__main__":
     test_root_cause()
+
+
+def test_local_demo_diagnosis_requires_explicit_marker_and_local_target(monkeypatch):
+    from agent_system.agents.recovery import propose_recovery
+    from agent_system.graph.workflow import diagnose
+
+    monkeypatch.delenv("GROQ_API_KEY", raising=False)
+    error = "ERROR Checkout failed: KeyError 'discount_code' in apply_discount()"
+    incident = {
+        "scrape_url": "http://host.docker.internal:8000/metrics/",
+        "logs": [f"{error} [demo_fault_mode=errors]"],
+    }
+
+    diagnosis = diagnose(incident)
+    assert diagnosis["confidence"] == 1.0
+    assert diagnosis["failure_type"] == "configuration"
+    assert diagnosis["suspect_commit"] == ""
+    assert diagnosis["evidence"] == incident["logs"]
+    recovery = propose_recovery(diagnosis)
+    assert recovery["proposed_action"] == "none"
+    assert "FAULT_MODE=none" in recovery["action_result"]
+
+    for unrelated in (
+        {**incident, "logs": [error]},
+        {**incident, "scrape_url": "https://example.com/metrics/"},
+    ):
+        assert "demo_fault_mode" not in diagnose(unrelated)

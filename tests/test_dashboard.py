@@ -57,7 +57,12 @@ def test_to_rows_handles_missing_fields():
     assert rows[0]["Verified"] == "—"
 
 
-def test_sample_incidents_have_valid_statuses():
-    allowed = {"open", "awaiting_approval", "resolved", "failed"}
-    for incident in incident_data.load_incidents():
-        assert incident["status"] in allowed
+def test_load_incidents_reads_live_api(monkeypatch):
+    import httpx
+
+    def get(url, timeout):
+        assert url.endswith("/incidents")
+        return httpx.Response(200, json=[], request=httpx.Request("GET", url))
+
+    monkeypatch.setattr(incident_data.httpx, "get", get)
+    assert incident_data.load_incidents() == []

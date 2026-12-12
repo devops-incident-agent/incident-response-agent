@@ -61,6 +61,14 @@ class RenderAdapter(PlatformAdapter):
     ) -> None:
         self.close()
 
+    def get_service_url(self, service_id: str) -> str:
+        """Return the public URL of a Render web service."""
+        service = self._get_json(f"/services/{self._resolve_service_id(service_id)}")
+        url = service.get("serviceDetails", {}).get("url")
+        if not isinstance(url, str) or not url:
+            raise RenderConfigurationError("Render service has no public URL")
+        return url
+
     def get_deployments(
         self,
         service_id: str | None = None,

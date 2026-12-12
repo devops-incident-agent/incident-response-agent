@@ -26,13 +26,15 @@ def log_analysis(
     state: IncidentState,
     github_client: GitHubClient | None = None,
     render_adapter: RenderAdapter | None = None,
+    *,
+    fetch_render: bool = True,
 ) -> IncidentState:
     """Collect incident evidence and return the fields to merge into state."""
     load_dotenv()
     existing_logs = list(state.get("logs", []))
     existing_commits = list(state.get("commits", []))
     deployment = state.get("deployment") or {}
-    service_id = state.get("service_id") or os.getenv("RENDER_SERVICE_ID", "")
+    service_id = (state.get("service_id") or os.getenv("RENDER_SERVICE_ID", "")) if fetch_render else ""
 
     if not state.get("incident_id") and not (existing_logs or existing_commits):
         return {}

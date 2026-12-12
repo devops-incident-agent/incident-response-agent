@@ -1,78 +1,30 @@
 """Data access and calculations for the incident dashboard """
 from __future__ import annotations
 
+import os
 from collections import Counter
 from datetime import datetime, timedelta
 from typing import Any
 
-# Sample incidents in the same shape as IncidentState (agent_system/graph/state.py).
-SAMPLE_INCIDENTS: list[dict[str, Any]] = [
-    {
-        "incident_id": "d5d1650e-41d8-4fe9-a002-156e698bcffc",
-        "severity": "high",
-        "status": "resolved",
-        "detected_at": "2026-12-10T10:00:00+00:00",
-        "metrics": {"error_rate": 0.12},
-        "error_summary": "Detected 3 error log(s): KeyError 'discount_code' in apply_discount().",
-        "logs": ["ERROR Checkout failed: KeyError 'discount_code' in apply_discount()"],
-        "root_cause": "A recent commit broke discount handling in the checkout code.",
-        "evidence": ["KeyError 'discount_code' in logs", "Commit a1b2c3d4 changed demo_app/main.py"],
-        "failure_type": "bad_deployment",
-        "suspect_commit": "a1b2c3d4",
-        "confidence": 0.92,
-        "proposed_action": "rollback",
-        "approved": True,
-        "approved_at": "2026-12-10T10:03:00+00:00",
-        "action_result": "Rollback triggered successfully (status=created).",
-        "verified": True,
-        "resolved_at": "2026-12-10T10:06:30+00:00",
-    },
-    {
-        "incident_id": "9b2f4c1a-7e55-4d0a-8c3b-1a2b3c4d5e6f",
-        "severity": "critical",
-        "status": "failed",
-        "detected_at": "2026-12-11T14:20:00+00:00",
-        "metrics": {"error_rate": 0.31},
-        "error_summary": "Detected 5 error log(s): database connection timeout.",
-        "logs": ["ERROR Database connection timeout after 30 seconds."],
-        "root_cause": "The service ran out of database connections.",
-        "evidence": ["Repeated connection timeout errors"],
-        "failure_type": "resource_exhaustion",
-        "suspect_commit": "",
-        "confidence": 0.71,
-        "proposed_action": "restart",
-        "approved": True,
-        "approved_at": "2026-12-11T14:23:00+00:00",
-        "action_result": "Service restart triggered successfully (status=accepted).",
-        "verified": False,
-    },
-    {
-        "incident_id": "3c7e8d90-1f2a-4b6c-9d8e-0a1b2c3d4e5f",
-        "severity": "high",
-        "status": "awaiting_approval",
-        "detected_at": "2026-12-12T08:45:00+00:00",
-        "metrics": {"error_rate": 0.08},
-        "error_summary": "Detected 2 error log(s): HTTP 500 on /checkout.",
-        "logs": ["ERROR HTTP 500 Internal Server Error on /checkout."],
-        "root_cause": "A configuration change caused checkout failures.",
-        "evidence": ["HTTP 500 on /checkout after the latest deployment"],
-        "failure_type": "configuration",
-        "suspect_commit": "f1e2d3c4",
-        "confidence": 0.64,
-        "proposed_action": "rollback",
-        "approved": None,
-        "action_result": "Recovery action 'rollback' is awaiting human approval.",
-    },
-]
+import httpx
+
+API_URL = os.getenv("INCIDENT_API_URL", "http://127.0.0.1:8765").rstrip("/")
 
 
 def load_incidents() -> list[dict[str, Any]]:
-    """Return all incidents.
+    """Read live incidents from the workflow API."""
+    response = httpx.get(f"{API_URL}/incidents", timeout=5)
+    response.raise_for_status()
+    return response.json()
 
-    TODO: replace the sample data with the real source (FastAPI endpoint or
-    MongoDB) once the workflow owner has built it.
-    """
-    return list(SAMPLE_INCIDENTS)
+
+def record_decision(incident_id: str, approved: bool) -> None:
+    response = httpx.post(
+        f"{API_URL}/incidents/{incident_id}/decision",
+        json={"approved": approved},
+        timeout=45,
+    )
+    response.raise_for_status()
 
 
 def parse_time(value: Any) -> datetime | None:

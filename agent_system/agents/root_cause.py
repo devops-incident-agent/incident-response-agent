@@ -6,6 +6,7 @@ import json
 import os
 from collections.abc import Mapping
 from typing import Any, Literal
+from urllib.parse import urlsplit
 
 from dotenv import load_dotenv
 from langchain.agents import create_agent
@@ -60,6 +61,30 @@ def _log_text(log: Any) -> str:
         return str(message if message is not None else json.dumps(log, default=str)).strip()
     
     return str(log).strip()
+
+
+def diagnose_local_demo_fault(state: IncidentState) -> IncidentState:
+    """Recognize the explicit marker emitted by the local demo's fault injector."""
+    target = urlsplit(state.get("scrape_url", ""))
+    if target.hostname not in {"host.docker.internal", "localhost", "127.0.0.1"}:
+        return {}
+
+    for item in reversed(state.get("logs", [])):
+        line = _log_text(item)
+        if line.endswith(
+            "ERROR Checkout failed: KeyError 'discount_code' in apply_discount() "
+            "[demo_fault_mode=errors]"
+        ):
+            return {
+                "root_cause": "The local demo shop intentionally injected checkout failures "
+                "because FAULT_MODE=errors is enabled.",
+                "evidence": [line],
+                "failure_type": "configuration",
+                "suspect_commit": "",
+                "confidence": 1.0,
+                "demo_fault_mode": "errors",
+            }
+    return {}
 
 
 def _file_names(commit: Mapping[str, Any]) -> list[str]:
@@ -165,6 +190,7 @@ def root_cause(state: IncidentState) -> IncidentState:
     if diagnosis is None:
         return {
             "root_cause": "Unable to determine the root cause from the available evidence.",
+            "stage_note": "The diagnosis model returned no structured result.",
             "evidence": [],
             "failure_type": "unknown",
             "suspect_commit": "",

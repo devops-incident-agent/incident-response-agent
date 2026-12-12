@@ -82,7 +82,9 @@ def checkout(order: dict):
     if mode == "slow":
         time.sleep(2)
     if mode == "errors" and random.random() < 0.5:
-        log.error("Checkout failed: KeyError 'discount_code' in apply_discount()")
+        log.error(
+            "Checkout failed: KeyError 'discount_code' in apply_discount() [demo_fault_mode=errors]"
+        )
         raise HTTPException(status_code=500, detail="Internal Server Error")
 
     items = order.get("items", [])

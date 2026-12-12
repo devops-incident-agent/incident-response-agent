@@ -17,7 +17,6 @@ from agent_system.agents.recovery import (
     execute_recovery,
     propose_recovery,
 )
-
 from agent_system.agents.root_cause import diagnose_local_demo_fault, root_cause
 from agent_system.agents.verification import verification
 from agent_system.graph.state import IncidentState
@@ -226,8 +225,6 @@ def scan(store):
         "active": True,
         "investigation_status": "pending"
     }
-
-    incident_id = incident["incident_id"]
 
     try:
         store.create(incident)

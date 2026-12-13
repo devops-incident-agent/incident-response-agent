@@ -8,7 +8,20 @@ class IncidentState(TypedDict, total=False):
     metrics: dict
     status: Literal["open", "awaiting_approval", "resolved", "failed"]
     scrape_url: str
+    monitored_service_id: str
+    service_name: str
+    environment: str
+    prometheus_job: str
+    prometheus_instance: str
+    error_threshold: float
+    service_config: dict
     stage_note: str
+    log_source_note: str
+    diagnosis_attempted_at: str
+    investigation_status: Literal["pending", "running", "completed", "failed"]
+    langsmith_run_id: str
+    langsmith_verification_run_id: str
+    verification_error_rate: float | None
     detected_at: str  # ISO time
 
     # Log Analysis Agent
@@ -34,6 +47,10 @@ class IncidentState(TypedDict, total=False):
 
     # Recovery Agent + human approval
     proposed_action: Literal["rollback", "restart", "none"]
+    recovery_reason: str
+    service_id: str
+    provider: Literal["manual", "azure", "render"]
+    rollback_slot: str
     approved: bool | None
     approved_at: str  # ISO time
     action_result: str

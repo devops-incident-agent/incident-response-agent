@@ -11,6 +11,7 @@ from typing import Any, Literal
 
 from langgraph.types import interrupt
 
+from agent_system.adapters.azure import AzureRecoveryAdapter
 from agent_system.adapters.base import PlatformAdapter
 from agent_system.adapters.render import (
     RenderAdapter,
@@ -134,7 +135,7 @@ def propose_recovery(state: IncidentState) -> IncidentState:
             "proposed_action": "none",
             "action_result": f"No recovery action taken: {reason}",
         }
-    return {"proposed_action": action}
+    return {"proposed_action": action, "recovery_reason": reason}
 
 
 def is_action_approved(state: IncidentState | Mapping[str, Any]) -> bool:
@@ -214,6 +215,8 @@ def approval_gate(state: IncidentState) -> IncidentState:
 def execute_recovery(
     state: IncidentState,
     render_adapter: PlatformAdapter | None = None,
+    *,
+    azure_adapter: AzureRecoveryAdapter | None = None,
 ) -> IncidentState:
     """Apply an approved recovery action via the platform adapter.
 
@@ -245,6 +248,11 @@ def execute_recovery(
         result_update["approved_at"] = datetime.now(UTC).isoformat()
 
     try:
+        if azure_adapter is not None:
+            result_update["action_result"] = azure_adapter.apply(str(proposed_action))
+            return result_update
+        if state.get("provider") == "azure":
+            raise ValueError("Azure recovery requires an Azure adapter")
         service_id = _resolve_service_id(state, render_adapter)
         if render_adapter is None:
             with RenderAdapter() as adapter:
@@ -271,6 +279,8 @@ def execute_recovery(
 def recovery(
     state: IncidentState,
     render_adapter: PlatformAdapter | None = None,
+    *,
+    azure_adapter: AzureRecoveryAdapter | None = None,
 ) -> IncidentState:
     """Run the full Recovery Agent step: propose -> approve -> execute."""
     if not isinstance(state, Mapping):
@@ -297,7 +307,9 @@ def recovery(
     if not is_action_approved(merged):
         return updates
 
-    execution = execute_recovery(merged, render_adapter=render_adapter)
+    execution = execute_recovery(
+        merged, render_adapter=render_adapter, azure_adapter=azure_adapter
+    )
     updates.update(execution)
     return updates
 

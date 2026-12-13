@@ -82,7 +82,13 @@ class RenderAdapter(PlatformAdapter):
             params={"limit": min(limit, 100)},
         )
         deployments = _extract_collection(payload, "deploys")
-        return [item for item in deployments if isinstance(item, Mapping)][:limit]
+        records = []
+        for item in deployments:
+            if isinstance(item, Mapping):
+                deploy = item.get("deploy", item)
+                if isinstance(deploy, Mapping):
+                    records.append(dict(deploy))
+        return records[:limit]
 
     def get_logs(self, service_id: str | None = None, limit: int = 200) -> list[str]:
         """Return the newest Render log messages for a service."""

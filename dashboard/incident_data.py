@@ -18,11 +18,33 @@ def load_incidents() -> list[dict[str, Any]]:
     return response.json()
 
 
+def load_services() -> list[dict[str, Any]]:
+    response = httpx.get(f"{API_URL}/services", timeout=5)
+    response.raise_for_status()
+    return response.json()
+
+
+def load_service_health(service_id: str) -> dict[str, Any]:
+    response = httpx.get(f"{API_URL}/services/{service_id}/health", timeout=12)
+    response.raise_for_status()
+    return response.json()
+
+
+def register_service(settings: dict[str, Any]) -> None:
+    response = httpx.post(f"{API_URL}/services", json=settings, timeout=195)
+    response.raise_for_status()
+
+
+def update_recovery_policy(service_id: str, policy: dict[str, Any]) -> None:
+    response = httpx.patch(f"{API_URL}/services/{service_id}/recovery-policy", json=policy, timeout=5)
+    response.raise_for_status()
+
+
 def record_decision(incident_id: str, approved: bool) -> None:
     response = httpx.post(
         f"{API_URL}/incidents/{incident_id}/decision",
         json={"approved": approved},
-        timeout=45,
+        timeout=375,
     )
     response.raise_for_status()
 
@@ -77,6 +99,8 @@ def to_rows(incidents: list[dict[str, Any]]) -> list[dict[str, str]]:
         rows.append(
             {
                 "Incident": str(incident.get("incident_id", ""))[:8],
+                "Service": str(incident.get("service_name", "Legacy monitor")),
+                "Environment": str(incident.get("environment", "—")),
                 "Severity": str(incident.get("severity", "—")),
                 "Status": str(incident.get("status", "—")),
                 "Detected": str(incident.get("detected_at", "—")),

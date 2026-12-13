@@ -26,7 +26,43 @@ Open [Streamlit](http://127.0.0.1:8501) and [Prometheus Targets](http://127.0.0.
 
 For a reproducible local run, follow [Local fault demo](#local-fault-demo). Keep the API running, generate traffic in `errors` mode, and refresh Streamlit. Restart the shop with `FAULT_MODE=none` and continue generating healthy traffic across several scrapes. The Verification Agent resolves the active incident once Prometheus reports an acceptable error rate. To collect actual local logs, start Uvicorn through `2>&1 | tee /tmp/incident-demo.log` in Bash and set `INCIDENT_LOG_FILE=/tmp/incident-demo.log` for the API process. On Windows, use a path both Git Bash and Python can resolve.
 
-Create a local `.env` from `.env.example` for provider configuration. Set `GITHUB_REPOSITORY` for commit evidence and `GROQ_API_KEY` for live diagnosis. The default provider mode is `manual`. For the Azure demo, apply recovery in Azure, then keep traffic running so verification can measure the outcome. Azure log retrieval and recovery operations are still pending. A Render test service can use approval-gated recovery by setting `INCIDENT_PROVIDER=render` and its Render credentials. Its public hostname must match the Prometheus target. Use one API worker and keep the API, dashboard, and development MongoDB on loopback. Add operator authentication and secure database access before hosting these services.
+Create a local `.env` from `.env.example` for provider configuration. Set `GITHUB_REPOSITORY` for commit evidence and `GROQ_API_KEY` for live diagnosis. The default provider mode is `manual`. Use one API worker and keep the API, dashboard, and development MongoDB on loopback. Add operator authentication and secure database access before hosting these services.
+
+### Trace an investigation in LangSmith
+
+Create a LangSmith API key in the workspace you want to use. Set `LANGSMITH_API_KEY`, `LANGSMITH_TRACING=true`, and `LANGSMITH_PROJECT=incident-agent` in the Incident API's environment, then restart the API. If the key is missing, the API runs with tracing disabled.
+
+New investigations are named **Incident investigation** and tagged **incident-response**. Their trace metadata includes the incident ID and, when available, the monitored service ID. Find the run in LangSmith using the investigation run ID displayed in Streamlit.
+
+Investigation traces hide inputs and outputs by default. When verification resolves an incident or records an unsuccessful recovery, a separate **Incident verification** trace shows the measured rate, threshold, and outcome. Its metadata carries the same incident ID and links to the investigation run ID when one is available. Streamlit displays both run IDs.
+
+### Connect a client Azure App Service
+
+1. Add an HTTPS scrape job for the app to [Prometheus configuration](prometheus/prometheus.yml) and reload Prometheus. Assign one healthy target to each service job. The app must expose the `http_requests_total` counter with a `status` label containing HTTP status codes.
+2. Enable filesystem container logging on the Azure app. Sign in to Azure CLI on the Incident API host with an identity authorized to read that app and its logs. If you use Groq for diagnosis, approve sending the application's diagnostic evidence to that model provider.
+3. In Streamlit, open **Services → Add service**. Enter the service name, environment, Prometheus job, HTTP 5xx threshold, and Azure resource identifiers. Optionally enter the app's GitHub repository. The API checks that the Azure default hostname matches the Prometheus scrape target before registering the service.
+4. Leave the allowed action list empty for a recommendation-only trial. Later, use **Services → Edit recovery permissions** to enable **restart** if the Azure identity may restart the app or **rollback** if you have a non-production slot with the known-good release. Approved actions are checked again against the registered target and current allowed actions.
+
+MongoDB stores registered services and incidents. The dashboard filters incidents by service, and the agent uses the same service's Prometheus series for detection and verification. The legacy environment-based demo monitor runs while there are no registered services. This is an operator installation for a trusted team. Isolate deployments per client until operator authentication and tenant access control are configured.
+
+### Run approval-gated recovery on Azure
+
+1. Install Azure CLI on the machine running the Incident API and sign in with `az login`. The CLI identity needs read and restart access to the web app, plus slot-swap access if you enable rollback.
+2. In `.env`, set `INCIDENT_PROVIDER=azure`, `AZURE_SUBSCRIPTION_ID`, `AZURE_RESOURCE_GROUP`, and `AZURE_APP_NAME`. Use the web app's resource name for `AZURE_APP_NAME`. Its Azure default hostname must match the HTTPS `demo_app` target in Prometheus.
+3. Set `GROQ_API_KEY` and enable filesystem logging for the Linux App Service with `az webapp log config --name <app-name> --resource-group <group> --docker-container-logging filesystem`. The agent uses the signed-in Azure CLI to download recent application logs. If CLI log download is unavailable for your app, export a diagnostic dump from Kudu and point `INCIDENT_LOG_FILE` at the extracted application console log. Restart the Incident API after editing `.env`.
+4. Optionally set `AZURE_ROLLBACK_SLOT` to a non-production deployment slot containing the previous known-good release. The dashboard shows the source slot before approval. A swap moves the current production release into that slot, so verify the slot's contents before every subsequent approval. With ZIP-only deployment and no rollback slot, redeploy your previous known-good ZIP manually if the agent recommends rollback.
+5. Review a pending incident in Streamlit. Approve to restart the web app or swap in the rollback slot. Reject to record the decision without making an Azure recovery request. Keep traffic running and refresh the incident to see the result of Prometheus verification.
+
+See [Azure CLI web app commands](https://learn.microsoft.com/en-us/cli/azure/webapp) and [Azure deployment slots](https://learn.microsoft.com/en-us/azure/app-service/deploy-staging-slots).
+
+### Run approval-gated recovery on Render
+
+1. Point the `demo_app` job in `prometheus/prometheus.yml` at your Render test service hostname over HTTPS. Keep the metrics path at `/metrics/` and restart Prometheus with `docker compose restart prometheus` if it is already running.
+2. Set `INCIDENT_PROVIDER=render`, `RENDER_API_KEY`, `RENDER_SERVICE_ID`, and `GROQ_API_KEY` in the API's `.env`. Restart the API and check that `demo_app` is up on the Prometheus Targets page.
+3. Generate requests against a fault on that test service. Refresh Streamlit after the next scrape and API poll. When a diagnosis recommends rollback or restart, review the action, reason, confidence, and Render service in the incident details.
+4. Click **Approve recovery** to send the approved action to Render or **Reject recovery** to record the decision without sending a recovery request. Keep traffic running and refresh the incident to see whether Prometheus confirms recovery.
+
+The investigation graph saves the proposal in MongoDB with status `awaiting_approval`. Streamlit posts a boolean decision to `POST /incidents/{incident_id}/decision`. The API claims that decision once in MongoDB and passes the saved proposal and decision to `recovery(state)`. Render reads can supply evidence during investigation. Restart and rollback requests require approval.
 
 ## Contents
 
@@ -383,7 +419,7 @@ python -m uvicorn main:app --host 0.0.0.0 --port 8000
 
 After deploying, check `/health`, `/products`, and `/metrics/` on the Azure default domain. For another deployment, set its hostname in the Prometheus target, keep `scheme: https`, and recreate Prometheus.
 
-The current platform adapter uses Render APIs for logs, deployment history, restarts, and rollbacks. A full live incident demo on the Azure shop needs Azure implementations of those operations. A demo using the existing Render adapter needs a Render test service that Prometheus also monitors, so that monitoring, investigation, and recovery all refer to the same application.
+The [Azure recovery setup](#run-approval-gated-recovery-on-azure) uses Azure CLI for restart and slot-swap rollback. The Render integration uses its API for logs, deployment history, and recovery when Prometheus is monitoring a Render service.
 
 ## Configuration
 
@@ -457,7 +493,6 @@ Avoid direct pushes to `main`. Coordinate changes to shared contracts such as `I
 
 - Add hosted operator authentication and operational history for incident decisions.
 - Align monitoring, logs, and recovery on one hosted service for an end-to-end demo.
-- Add Azure log retrieval and recovery support.
 - Route failed verification to the agreed recovery policy and add agent evaluations and Docker-based recovery testing.
 
 ## License

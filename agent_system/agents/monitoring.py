@@ -12,8 +12,9 @@ def monitor(state: IncidentState) -> IncidentState:
     if state.get("status") in {"open", "awaiting_approval"}:
         return {}
 
-    error_rate = get_error_rate()
-    if error_rate is None or error_rate <= ERROR_RATE_THRESHOLD:
+    job = state.get("prometheus_job")
+    error_rate = get_error_rate(job, state.get("prometheus_instance")) if job else get_error_rate()
+    if error_rate is None or error_rate <= state.get("error_threshold", ERROR_RATE_THRESHOLD):
         return {}
 
     return {

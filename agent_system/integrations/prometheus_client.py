@@ -1,3 +1,4 @@
+import json
 import math
 import os
 
@@ -9,12 +10,16 @@ ERROR_RATE_QUERY = """
 """
 
 
-def get_error_rate() -> float | None:
-    """Read the demo app's HTTP 5xx fraction from Prometheus."""
+def get_error_rate(job: str = "demo_app", instance: str | None = None) -> float | None:
+    """Read the HTTP 5xx fraction for a Prometheus job and optional target."""
     base_url = os.getenv("PROMETHEUS_URL", "http://localhost:9090").rstrip("/")
+    labels = "job=" + json.dumps(job)
+    if instance:
+        labels += ",instance=" + json.dumps(instance)
+    query = ERROR_RATE_QUERY.replace('job="demo_app"', labels)
     response = httpx.get(
         f"{base_url}/api/v1/query",
-        params={"query": ERROR_RATE_QUERY},
+        params={"query": query},
         timeout=5.0,
     )
     response.raise_for_status()

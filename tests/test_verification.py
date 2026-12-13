@@ -22,7 +22,7 @@ def test_bad_or_missing_rate_fails(monkeypatch, error_rate):
 
     result = verification({}, attempts=2, wait_seconds=0)
 
-    assert result == {"verified": False, "status": "failed"}
+    assert result == {"verified": False, "status": "failed", "verification_error_rate": error_rate}
 
 
 def test_prometheus_error_counts_as_failed(monkeypatch):
@@ -33,7 +33,7 @@ def test_prometheus_error_counts_as_failed(monkeypatch):
 
     result = verification({}, attempts=2, wait_seconds=0)
 
-    assert result == {"verified": False, "status": "failed"}
+    assert result == {"verified": False, "status": "failed", "verification_error_rate": None}
 
 
 def test_recovers_on_second_check(monkeypatch):

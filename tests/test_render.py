@@ -13,7 +13,9 @@ from agent_system.adapters.render import (
 def test_render_reads_logs_and_deployments():
     def handler(request: httpx.Request) -> httpx.Response:
         if request.url.path.endswith("/deploys"):
-            return httpx.Response(200, json=[{"id": "dep-1", "status": "live"}])
+            return httpx.Response(
+                200, json=[{"deploy": {"id": "dep-1", "status": "live"}, "cursor": "next"}]
+            )
         assert request.url.path.endswith("/logs")
         assert request.url.params["ownerId"] == "owner-1"
         assert request.url.params["resource"] == "srv-1"

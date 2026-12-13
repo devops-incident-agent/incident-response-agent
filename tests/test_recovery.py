@@ -162,7 +162,9 @@ def test_propose_recovery_rollback_and_restart_do_not_set_approval_or_call_rende
             "confidence": 0.9,
         }
     )
-    assert rollback_update == {"proposed_action": "rollback"}
+    assert rollback_update["proposed_action"] == "rollback"
+    assert rollback_update["recovery_reason"]
+    assert "approved" not in rollback_update
 
     restart_update = propose_recovery(
         {
@@ -171,7 +173,9 @@ def test_propose_recovery_rollback_and_restart_do_not_set_approval_or_call_rende
             "confidence": 0.85,
         }
     )
-    assert restart_update == {"proposed_action": "restart"}
+    assert restart_update["proposed_action"] == "restart"
+    assert restart_update["recovery_reason"]
+    assert "approved" not in restart_update
 
 
 @pytest.mark.parametrize(

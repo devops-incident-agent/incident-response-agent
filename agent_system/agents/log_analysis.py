@@ -28,6 +28,7 @@ def log_analysis(
     render_adapter: RenderAdapter | None = None,
     *,
     fetch_render: bool = True,
+    fetch_github: bool = True,
 ) -> IncidentState:
     """Collect incident evidence and return the fields to merge into state."""
     load_dotenv()
@@ -54,7 +55,7 @@ def log_analysis(
         or (os.getenv("GITHUB_OWNER") and os.getenv("GITHUB_REPO"))
     )
 
-    if github_client is None and repository_configured:
+    if fetch_github and github_client is None and repository_configured:
         github_client = GitHubClient()
 
     if github_client is not None:
